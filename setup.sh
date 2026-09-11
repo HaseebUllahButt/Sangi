@@ -17,7 +17,7 @@ fi
 node_version=$(node -v 2>/dev/null || "$HOME/.local/share/mise/installs/node/26.5.0/bin/node" -v)
 echo "+ node: $node_version"
 
-if node -e "process.exit(parseInt(process.versions.node.split('.')[0])<20?1:0)" 2>/dev/null; then
+if ! node -e "process.exit(parseInt(process.versions.node.split('.')[0])<20?1:0)" 2>/dev/null; then
   echo "! node 20.6+ required (bot uses --env-file). Found $node_version"
   exit 1
 fi
@@ -26,9 +26,18 @@ echo "+ installing npm dependencies..."
 npm install --no-fund --no-audit
 
 echo "+ setting up image generation (venv + playwright)..."
-python3 -m venv image_gen/.venv
-image_gen/.venv/bin/pip install -q -r image_gen/requirements.txt
-image_gen/.venv/bin/playwright install chromium || echo "! chromium install failed — image gen needs it for Flow"
+uv_bin="$(command -v uv || true)"
+if [[ -z "$uv_bin" && -x "$HOME/.local/bin/uv" ]]; then
+  uv_bin="$HOME/.local/bin/uv"
+fi
+if [[ -n "$uv_bin" ]]; then
+  "$uv_bin" venv --allow-existing image_gen/.venv
+  "$uv_bin" pip install --quiet --python image_gen/.venv/bin/python -r image_gen/requirements.txt
+else
+  python3 -m venv image_gen/.venv
+  image_gen/.venv/bin/pip install -q -r image_gen/requirements.txt
+fi
+image_gen/.venv/bin/python -m playwright install chromium || echo "! chromium install failed — image gen needs it for Flow"
 
 echo "+ checking brain server (opencode)..."
 if ! command -v opencode >/dev/null; then

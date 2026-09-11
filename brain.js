@@ -212,7 +212,7 @@ export async function ask(chatId, parts, retried = false) {
       parts,
       model: {
         providerID: 'opencode',
-        modelID: 'deepseek-v4-flash-free',
+        modelID: 'muse-spark-1.2-contributor-free',
         options: { reasoningEffort: 'high' },
       },
     })
