@@ -1,7 +1,6 @@
 # Runtime secrets & session
 .env
-creds/
-creds.bak-*/
+creds*/
 qr.png
 
 # Downloads, logs, and user-facing files
