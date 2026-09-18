@@ -1,10 +1,10 @@
 # Sangi — personal AI assistant over WhatsApp
 
-A WhatsApp bot that pairs your number with an AI assistant (via [opencode](https://opencode.ai)). It handles messages, voice notes, images, scheduled tasks, bursts, and can generate images through Google Flow.
+A WhatsApp bot that pairs your number with an AI assistant (via [opencode](https://opencode.ai)). It handles messages, voice notes, images, scheduled tasks, bursts, and file delivery.
 
 ## Quick start (server)
 
-Requires: **Node.js 20.6+**, **Python 3.10+**.
+Requires: **Node.js 20.6+**.
 
 ```bash
 git clone https://github.com/HaseebUllahButt/Sangi.git
@@ -12,7 +12,7 @@ cd Sangi
 ./setup.sh
 ```
 
-The script installs npm deps, creates a Python venv with Playwright for image gen, installs the opencode brain if missing, and generates `.env` for you.
+The script installs npm deps, installs the opencode brain if missing, and generates `.env` for you.
 
 Then edit `.env`:
 
@@ -35,7 +35,7 @@ On first run the bot prints a QR code (or pairing code) — scan it in WhatsApp 
 
 - Chat AI replies in your language, personality in `AGENTS.md`
 - Voice notes transcribed via Groq (`.ogg`)
-- Image generation via Google Flow (`python3 image_gen/generate_image.py --prompt "..."`) — see [docs/FLOW_SETUP.md](docs/FLOW_SETUP.md) for the one-time account login
+- Incoming images are passed to the assistant for inspection; image generation is not enabled
 - Scheduled tasks: drop JSON into `task-queue/` (see `AGENTS.md`)
 - Burst/multi-message sends, file delivery through `workspace/`
 
@@ -87,4 +87,4 @@ Check the QR:
 docker logs -f sangi     # QR / pairing code appears here
 ```
 
-Volumes keep your WhatsApp session and files after container restarts. Note: image generation is a separate service (needs a GUI for the one-time Flow login) and is not included in the container — run it on the host per [docs/FLOW_SETUP.md](docs/FLOW_SETUP.md).
+Volumes keep your WhatsApp session and files after container restarts.
