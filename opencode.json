@@ -15,7 +15,11 @@
   "permission": {
     "edit": "allow",
     "write": "allow",
-    "bash": "deny",
+    "bash": {
+      "*": "allow",
+      "rm *": "deny",
+      "rm": "deny"
+    },
     "read": {
       "*": "allow",
       "*.env": "deny",
@@ -24,9 +28,10 @@
     },
     "webfetch": "allow",
     "websearch": "allow",
-    "task": "deny",
-    "external_directory": "deny",
+    "task": "allow",
+    "external_directory": "allow",
     "doom_loop": "deny",
-    "question": "deny"
+    "question": "deny",
+    "browser": "allow"
   }
 }
