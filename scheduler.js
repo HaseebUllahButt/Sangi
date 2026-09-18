@@ -1,8 +1,9 @@
-import { mkdir, readdir, readFile, unlink, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, unlink, stat, writeFile } from 'node:fs/promises'
 import { join, dirname, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ask, textPart } from './brain.js'
 import { mimeFor } from './mime.js'
+import { failureLine } from './lib/failure.js'
 import { record as recordSent } from './sent.js'
 
 async function sendMsg(sock, jid, content, opts) {
@@ -99,6 +100,71 @@ function dueAt(task) {
   return Number.isNaN(t) ? null : t
 }
 
+function zonedParts(ms, timezone) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms))
+  return Object.fromEntries(
+    parts.filter((part) => part.type !== 'literal').map((part) => [part.type, Number(part.value)]),
+  )
+}
+
+function offsetMinutesAt(ms, timezone) {
+  const value = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    timeZoneName: 'longOffset',
+    hour: '2-digit',
+  }).formatToParts(new Date(ms)).find((part) => part.type === 'timeZoneName')?.value || 'GMT'
+  if (value === 'GMT') return 0
+  const match = /^GMT([+-])(\d{2})(?::?(\d{2}))?$/.exec(value)
+  if (!match) throw new Error('cannot parse timezone offset: ' + value)
+  const minutes = Number(match[2]) * 60 + Number(match[3] || 0)
+  return match[1] === '+' ? minutes : -minutes
+}
+
+// Returns the next occurrence of a local wall-clock time, preserving the
+// requested timezone across daylight-saving changes and service restarts.
+export function nextDailyAt(time, timezone = 'America/Los_Angeles', afterMs = Date.now()) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(time || '').trim())
+  if (!match) throw new Error('bad dailyAt: ' + time)
+  const hour = Number(match[1])
+  const minute = Number(match[2])
+  if (hour > 23 || minute > 59) throw new Error('bad dailyAt: ' + time)
+
+  const start = zonedParts(afterMs, timezone)
+  for (let day = 0; day < 3; day++) {
+    const date = new Date(Date.UTC(start.year, start.month - 1, start.day + day))
+    const year = date.getUTCFullYear()
+    const month = date.getUTCMonth() + 1
+    const dayOfMonth = date.getUTCDate()
+    const naive = Date.UTC(year, month - 1, dayOfMonth, hour, minute)
+    const offsets = new Set([
+      offsetMinutesAt(naive - 86_400_000, timezone),
+      offsetMinutesAt(naive, timezone),
+      offsetMinutesAt(naive + 86_400_000, timezone),
+    ])
+    for (const offset of offsets) {
+      const candidate = naive - offset * 60_000
+      const actual = zonedParts(candidate, timezone)
+      if (
+        actual.year === year &&
+        actual.month === month &&
+        actual.day === dayOfMonth &&
+        actual.hour === hour &&
+        actual.minute === minute &&
+        candidate > afterMs + 1000
+      ) return candidate
+    }
+  }
+  throw new Error('could not resolve dailyAt ' + time + ' in ' + timezone)
+}
+
 async function resolveTarget(task, fp) {
   if (task.targetJid && task.targetJid.includes('@')) return task.targetJid
   if (task.target && targetResolver) {
@@ -126,7 +192,13 @@ async function resolveTarget(task, fp) {
 
 async function execute(sock, jid, task) {
   if (task.action === 'brain') {
-    const out = await ask(jid, [textPart(task.text || '(your scheduled task)')])
+    let out
+    try {
+      out = await ask(jid, [textPart(task.text || '(your scheduled task)')])
+    } catch (err) {
+      log('brain task failed:', err.message)
+      out = { text: failureLine(err), images: [], files: [] }
+    }
     if (deliverFn) await deliverFn(jid, out)
     else await sendMsg(sock, jid, { text: out.text || 'Done.' }, {})
     noteReply(jid)
@@ -205,7 +277,13 @@ async function runDueTasks(sock) {
       try {
         await execute(sock, jid, task)
         log('ran task', task.id || f, '->', jid, task.action)
-        await unlink(fp).catch(() => {})
+        if (task.dailyAt) {
+          task.at = new Date(nextDailyAt(task.dailyAt, task.timezone || 'America/Los_Angeles')).toISOString()
+          await writeFile(fp, JSON.stringify(task) + '\n')
+          log('rescheduled task', task.id || f, 'for', task.at)
+        } else {
+          await unlink(fp).catch(() => {})
+        }
       } finally {
         inFlight.delete(fp)
       }
