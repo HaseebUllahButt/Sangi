@@ -1,4 +1,4 @@
-import { readFile, mkdir, stat, readdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, stat, readdir } from 'node:fs/promises'
 import { join, dirname, basename, isAbsolute, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import http from 'node:http'
@@ -95,29 +95,6 @@ async function findMentionedFiles(text) {
   return found.slice(0, 1)
 }
 
-async function findGeneratedFiles(text) {
-  const found = []
-  const seen = new Set()
-  const re = /^\s*(?:IMAGE|VIDEO)_GENERATED:\s*(\S+)\s*$/gim
-  let m
-  while ((m = re.exec(text))) {
-    const raw = m[1]
-    const candidates = isAbsolute(raw)
-      ? [raw]
-      : [join(__dirname, raw), join(join(__dirname, 'workspace'), raw)]
-    for (const p of candidates) {
-      try {
-        const st = await stat(p)
-        if (st.isFile() && !seen.has(p)) {
-          seen.add(p)
-          found.push(p)
-        }
-      } catch {}
-    }
-  }
-  return found.slice(0, 1)
-}
-
 let sessionMap = null
 async function loadSessions() {
   if (sessionMap) return sessionMap
@@ -133,7 +110,6 @@ async function saveSessions() {
   await mkdir(dirname(SESSION_FILE), { recursive: true })
   await writeFile(SESSION_FILE, JSON.stringify(sessionMap, null, 2))
 }
-import { writeFile } from 'node:fs/promises'
 
 async function ensureSession(chatId) {
   const map = await loadSessions()
@@ -267,15 +243,7 @@ export async function ask(chatId, parts, retried = false) {
     }
   }
   result.images = result.images.slice(0, 1)
-  const generated = await findGeneratedFiles(result.text)
-  for (const path of generated) {
-    result.files.push({ path, name: basename(path) })
-  }
-  result.text = result.text
-    .replace(/^\s*(?:IMAGE|VIDEO)_GENERATED:\s*\S+\s*$/gim, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-  if (generated.length > 0) result.text = ''
+  result.text = result.text.replace(/\n{3,}/g, '\n\n').trim()
   const mentioned = await findMentionedFiles(result.text)
   for (const path of mentioned) {
     if (!result.files.some((f) => f.path === path)) {
