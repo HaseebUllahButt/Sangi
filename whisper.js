@@ -1,8 +1,24 @@
 import { readFile } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
 const MAX_BYTES = 24 * 1024 * 1024
+const __dirname = dirname(fileURLToPath(import.meta.url))
+
+async function getGroqKey() {
+  if (process.env.GROQ_API_KEY?.trim()) return process.env.GROQ_API_KEY.trim()
+  try {
+    const f = (await readFile(join(__dirname, 'creds', 'groq-key.txt'), 'utf8')).trim()
+    if (f) return f.split(/\s+/).join('')
+  } catch {}
+  try {
+    const env = await readFile(join(__dirname, '.env'), 'utf8')
+    const m = env.match(/^\s*GROQ_API_KEY\s*=\s*(.+)\s*$/m)
+    if (m) return m[1].trim().replace(/^["']|["']$/g, '').split(/\s+/).join('')
+  } catch {}
+  return null
+}
 
 export function extForMimetype(mimetype = '') {
   const map = {
@@ -17,8 +33,8 @@ export function extForMimetype(mimetype = '') {
 }
 
 export async function transcribe(audioPath, mimetype) {
-  const key = process.env.GROQ_API_KEY
-  if (!key) throw new Error('GROQ_API_KEY is not set in .env — voice notes need it')
+  const key = await getGroqKey()
+  if (!key) throw new Error('GROQ_API_KEY is not set — voice notes need it')
   const buffer = await readFile(audioPath)
   if (buffer.length > MAX_BYTES) throw new Error('Audio file too large for Groq free tier')
 
