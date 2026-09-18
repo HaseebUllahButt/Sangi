@@ -25,20 +25,6 @@ fi
 echo "+ installing npm dependencies..."
 npm install --no-fund --no-audit
 
-echo "+ setting up image generation (venv + playwright)..."
-uv_bin="$(command -v uv || true)"
-if [[ -z "$uv_bin" && -x "$HOME/.local/bin/uv" ]]; then
-  uv_bin="$HOME/.local/bin/uv"
-fi
-if [[ -n "$uv_bin" ]]; then
-  "$uv_bin" venv --allow-existing image_gen/.venv
-  "$uv_bin" pip install --quiet --python image_gen/.venv/bin/python -r image_gen/requirements.txt
-else
-  python3 -m venv image_gen/.venv
-  image_gen/.venv/bin/pip install -q -r image_gen/requirements.txt
-fi
-image_gen/.venv/bin/python -m playwright install chromium || echo "! chromium install failed — image gen needs it for Flow"
-
 echo "+ checking brain server (opencode)..."
 if ! command -v opencode >/dev/null; then
   echo "! opencode CLI not found."
@@ -55,4 +41,3 @@ echo
 echo "== Done. Next: =="
 echo "1. Edit .env — set GROQ_API_KEY and ALLOWED_NUMBERS"
 echo "2. Run: npm start   (bot prints a QR or 8-digit pairing code on first run)"
-echo "3. Optional: check image gen — python3 image_gen/generate_image.py --help"

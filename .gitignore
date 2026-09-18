@@ -1,6 +1,7 @@
 # Runtime secrets & session
 .env
 creds*/
+runtime/
 qr.png
 
 # Downloads, logs, and user-facing files
@@ -15,13 +16,13 @@ brain/
 # Dependencies
 node_modules/
 
-# Image generation
-image_gen/.venv/
-image_gen/.flow/
-image_gen/jobs/
-image_gen/__pycache__/
+# Python caches
 __pycache__/
 *.pyc
+
+# Retained local browser/job state from the removed image workflow
+image_gen/.flow/
+image_gen/jobs/
 
 # Misc
 *.log
