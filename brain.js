@@ -179,29 +179,75 @@ function infoError(info) {
   return info.error.message || info.error.data?.message || String(info.error)
 }
 
+// Free models on the opencode provider — tried in order when the primary
+// errors out, so a rate-limited or down model doesn't surface to the user.
+const MODEL_PRIMARY = process.env.BRAIN_MODEL || 'muse-spark-1.2-contributor-free'
+const MODEL_FALLBACKS = (process.env.BRAIN_FALLBACK_MODELS ||
+  'muse-spark-1.3-contributor-free,nemotron-3-ultra-free').split(',').map((s) => s.trim()).filter(Boolean)
+const ASK_ATTEMPTS = 1 + MODEL_FALLBACKS.length
+
+const RATE_LIMIT_RE = /rate.?limit|too many|quota|throttl|429/i
+const TRANSIENT_RE = /timeout|timed out|econnreset|socket hang|overloaded|unavailable|internal|bad gateway|502|503|504|connection/i
+
+function classifyFailure(status, body, err) {
+  const text = `${body || ''} ${err?.message || ''}`
+  if (status === 429 || RATE_LIMIT_RE.test(text)) return 'ratelimit'
+  if (status === 408 || status >= 500 || (err && TRANSIENT_RE.test(text))) return 'transient'
+  return 'fatal'
+}
+
+function modelPayload(modelID) {
+  return {
+    providerID: 'opencode',
+    modelID,
+    options: { reasoningEffort: 'high' },
+  }
+}
+
 export async function ask(chatId, parts, retried = false) {
   const turnStartedAt = Date.now() - 1000
   const sid = await ensureSession(chatId)
-  let res
-  try {
-    res = await postJson(`${BASE}/session/${sid}/message`, {
-      parts,
-      model: {
-        providerID: 'opencode',
-        modelID: 'muse-spark-1.2-contributor-free',
-        options: { reasoningEffort: 'high' },
-      },
-    })
-  } catch (err) {
-    throw new Error(`opencode request failed: ${err.message}`)
+
+  // Walk the free-model ladder: rate limits and transient errors move to the
+  // next model; fatal errors (e.g. bad request) stop early.
+  const models = [MODEL_PRIMARY, ...MODEL_FALLBACKS]
+  let res = null
+  let failKind = 'transient'
+  let failWhy = 'opencode request failed'
+  let modelUsed = models[0]
+  for (let attempt = 0; attempt < ASK_ATTEMPTS; attempt++) {
+    modelUsed = models[attempt]
+    let reqErr = null
+    let resBody = ''
+    try {
+      res = await postJson(`${BASE}/session/${sid}/message`, { parts, model: modelPayload(modelUsed) })
+      resBody = res.ok ? '' : await res.text()
+    } catch (err) {
+      reqErr = err
+      res = null
+    }
+    if (res && res.ok) break
+    failWhy = res
+      ? `opencode failed (${res.status}): ${resBody.slice(0, 200)}`
+      : `opencode request failed: ${reqErr.message}`
+    failKind = classifyFailure(res?.status || 0, resBody, reqErr)
+    log('ask attempt', attempt + 1, `(${modelUsed})`, 'failed:', failKind, '-', failWhy.slice(0, 160))
+    if (failKind === 'fatal') break
+    if (attempt + 1 < ASK_ATTEMPTS) {
+      await new Promise((r) => setTimeout(r, failKind === 'ratelimit' ? 3000 : 1500))
+    }
   }
-  if (!res.ok) {
-    const body = await res.text()
-    if (!retried && (res.status === 500 || res.status === 404)) {
+
+  if (!res || !res.ok) {
+    // a corrupt session also shows up as request failures — recreate it once,
+    // which runs the whole ladder again with a clean session
+    if (!retried) {
       await deleteSession(chatId)
       return ask(chatId, parts, true)
     }
-    throw new Error(`opencode failed (${res.status}): ${body.slice(0, 300)}`)
+    const err = new Error(failWhy)
+    err.kind = failKind
+    throw err
   }
   const body = await res.json()
   const info = body.info || {}
@@ -214,7 +260,9 @@ export async function ask(chatId, parts, retried = false) {
       await deleteSession(chatId)
       return ask(chatId, parts, true)
     }
-    throw new Error(`brain error: ${msg.slice(0, 300)}`)
+    const err = new Error(`brain error: ${msg.slice(0, 300)}`)
+    err.kind = classifyFailure(0, msg)
+    throw err
   }
 
   const truncated = ['length', 'unknown', 'error', 'aborted'].includes(info.finish)
