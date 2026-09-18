@@ -11,13 +11,12 @@ const DATA_DIR = join(__dirname, 'downloads')
 const WORKSPACE = join(__dirname, 'workspace')
 const SEARCH_DIRS = [WORKSPACE, DATA_DIR, __dirname]
 const OPENCODE_TIMEOUT_MS = 20 * 60 * 1000
-const WORKSPACE_DELIVERABLE = /\.(?:png|jpe?g|webp|bmp|gif|pdf|docx?|xlsx?|csv|txt|zip|mp3|mp4|ogg)$/i
-const MAX_WORKSPACE_OUTPUTS = 3
+const WORKSPACE_DELIVERABLE = /\.(?:png|jpe?g|webp|bmp|gif|pdf|docx?|xlsx?|csv|txt|zip|mp3|mp4|ogg|svg)$/i
+const MAX_WORKSPACE_OUTPUTS = 5
 
 // AGENTS.md promises that whatever the agent leaves in workspace/ comes back over
-// WhatsApp. Only generate_image.py prints an IMAGE_GENERATED marker, and the agent
-// is told never to name a path in its reply, so a file it produced any other way —
-// a script, ImageMagick, a download — otherwise had no delivery path at all.
+// WhatsApp. This catches files made by tools without requiring the agent to put
+// an implementation-specific marker in its reply.
 async function collectWorkspaceOutputs(since, already) {
   const taken = new Set((already || []).map((file) => file.path))
   let names
@@ -38,6 +37,75 @@ async function collectWorkspaceOutputs(since, already) {
   }
   fresh.sort((a, b) => a.at - b.at)
   return fresh.slice(-MAX_WORKSPACE_OUTPUTS).map(({ path, name }) => ({ path, name }))
+}
+
+// Auto-render inline SVG code blocks that the agent dumps as text — convert to PNG files
+function extractSvgBlocks(text) {
+  const raw = String(text || '')
+  const blocks = []
+  const seen = new Set()
+  const fenceRe = /```(?:svg)?\s*(<svg[\s\S]*?<\/svg>)\s*```/gi
+  let m
+  while ((m = fenceRe.exec(raw))) {
+    const svg = m[1].trim()
+    if (!seen.has(svg)) { seen.add(svg); blocks.push({ svg, full: m[0] }) }
+  }
+  const tagRe = /<svg[\s\S]*?<\/svg>/gi
+  while ((m = tagRe.exec(raw))) {
+    const svg = m[0].trim()
+    if (!seen.has(svg)) { seen.add(svg); blocks.push({ svg, full: m[0] }) }
+  }
+  return blocks
+}
+
+async function renderInlineSvgs(result) {
+  const blocks = extractSvgBlocks(result.text)
+  if (!blocks.length) return
+  try {
+    const sharp = (await import('sharp')).default
+    await mkdir(WORKSPACE, { recursive: true })
+    await mkdir(DATA_DIR, { recursive: true })
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i]
+      const pngName = `rendered-svg-${Date.now()}-${i}.png`
+      const pngPath = join(WORKSPACE, pngName)
+      try {
+        await sharp(Buffer.from(b.svg), { density: 300 }).png().toFile(pngPath)
+        result.files.push({ path: pngPath, name: pngName })
+        result.text = result.text.replace(b.full, '').trim()
+      } catch (err) {
+        console.log(new Date().toISOString(), '[brain] inline svg render failed:', err.message)
+      }
+    }
+    result.text = result.text.replace(/\n{3,}/g, '\n\n').trim()
+    if (!result.text && result.files.length) result.text = 'Here is your rendered image:'
+  } catch (err) {
+    console.log(new Date().toISOString(), '[brain] svg helper failed:', err.message)
+  }
+}
+
+async function convertWorkspaceSvgs(files) {
+  const out = []
+  for (const f of files) {
+    if (extname(f.path).toLowerCase() === '.svg') {
+      try {
+        const svgText = await readFile(f.path, 'utf8')
+        const sharp = (await import('sharp')).default
+        const pngName = basename(f.path).replace(/\.svg$/i, '.png')
+        const pngPath = join(WORKSPACE, pngName)
+        // avoid overwrite if png already exists with newer mtime
+        await sharp(Buffer.from(svgText), { density: 300 }).png().toFile(pngPath)
+        out.push({ path: pngPath, name: pngName })
+        // keep original svg too? No — we send PNG only for preview
+      } catch (err) {
+        console.log(new Date().toISOString(), '[brain] workspace svg convert failed:', f.path, err.message)
+        out.push(f)
+      }
+    } else {
+      out.push(f)
+    }
+  }
+  return out
 }
 
 function postJson(url, payload, timeoutMs = OPENCODE_TIMEOUT_MS) {
@@ -298,11 +366,23 @@ export async function ask(chatId, parts, retried = false) {
       result.files.push({ path, name: basename(path) })
     }
   }
-  const produced = await collectWorkspaceOutputs(turnStartedAt, result.files)
+  // Inline SVG -> PNG rendering (if agent dumped <svg> code)
+  await renderInlineSvgs(result)
+  let produced = await collectWorkspaceOutputs(turnStartedAt, result.files)
   if (produced.length) {
     log('delivering workspace output(s):', produced.map((file) => file.name).join(', '))
+    produced = await convertWorkspaceSvgs(produced)
     result.files.push(...produced)
   }
+  // Also convert any .svg files that came via mention or earlier
+  result.files = await convertWorkspaceSvgs(result.files)
+  // Deduplicate files by path
+  const seenPaths = new Set()
+  result.files = result.files.filter(f => {
+    if (seenPaths.has(f.path)) return false
+    seenPaths.add(f.path)
+    return true
+  })
   return result
 }
 
