@@ -15,6 +15,8 @@ const identity = await import('./lib/identity.js')
 const groups = await import('./lib/groups.js')
 const contacts = await import('./lib/contacts.js')
 
+// OWNER is the admin (first allowlist entry = default ADMIN_NUMBER).
+// OWNER2 is trusted: DM access, auto-verified — but no control powers.
 const OWNER = '923001234567'
 const OWNER2 = '923001112233'
 const GUEST = '923219998877'
@@ -54,8 +56,14 @@ check('second owner DM is handled',
   verdict({ jid: `${OWNER2}@s.whatsapp.net`, senderPn: OWNER2, text: 'hi' }).handle, true)
 check('stranger DM enters onboarding',
   verdict({ jid: `${GUEST}@s.whatsapp.net`, senderPn: GUEST, text: 'hi' }).handle, true)
-check('owner recognised via +92 formatting',
-  verdict({ jid: `${OWNER}@s.whatsapp.net`, senderPn: `+${OWNER}`, text: 'hi' }).role, 'owner')
+check('admin recognised via +92 formatting',
+  verdict({ jid: `${OWNER}@s.whatsapp.net`, senderPn: `+${OWNER}`, text: 'hi' }).role, 'admin')
+check('non-admin owner keeps DM access but stays non-admin',
+  verdict({ jid: `${OWNER2}@s.whatsapp.net`, senderPn: OWNER2, text: 'hi' }).role, 'owner')
+check('non-admin owner cannot run control commands in DM',
+  verdict({ jid: `${OWNER2}@s.whatsapp.net`, senderPn: OWNER2, text: '!reset' }).handle, false)
+check('admin CAN run control commands in DM',
+  verdict({ jid: `${OWNER}@s.whatsapp.net`, senderPn: OWNER, text: '!reset' }).handle, true)
 
 // --- inactive group -------------------------------------------------------
 check('guest in inactive group is ignored',
@@ -64,7 +72,9 @@ check('owner chat in inactive group is ignored',
   verdict({ jid: GROUP, participant: `${OWNER}@lid`, senderPn: OWNER, text: 'hello', addressed: true }).handle, false)
 check('guest cannot activate',
   verdict({ jid: GROUP, participant: `${GUEST}@lid`, senderPn: GUEST, text: '!activate' }).handle, false)
-check('owner CAN activate',
+check('non-admin owner cannot activate',
+  verdict({ jid: GROUP, participant: `${OWNER2}@lid`, senderPn: OWNER2, text: '!activate' }).handle, false)
+check('admin CAN activate',
   verdict({ jid: GROUP, participant: `${OWNER}@lid`, senderPn: OWNER, text: '!activate' }).handle, true)
 
 // --- active group ---------------------------------------------------------
@@ -82,10 +92,14 @@ check('guest !reset is refused',
   verdict({ jid: GROUP, participant: `${GUEST}@lid`, senderPn: GUEST, text: '!reset' }).handle, false)
 check('guest !reset notifies the sender',
   verdict({ jid: GROUP, participant: `${GUEST}@lid`, senderPn: GUEST, text: '!reset' }).notifySender, true)
-check('owner !reset in group is allowed',
+check('admin !reset in group is allowed',
   verdict({ jid: GROUP, participant: `${OWNER}@lid`, senderPn: OWNER, text: '!reset' }).handle, true)
-check('either owner may run control commands',
-  verdict({ jid: GROUP, participant: `${OWNER2}@lid`, senderPn: OWNER2, text: '!deactivate' }).handle, true)
+check('non-admin owner cannot run control commands',
+  verdict({ jid: GROUP, participant: `${OWNER2}@lid`, senderPn: OWNER2, text: '!deactivate' }).handle, false)
+check('non-admin cannot offboard other users',
+  verdict({ jid: GROUP, participant: `${OWNER2}@lid`, senderPn: OWNER2, text: '!offboard 923219998877' }).handle, false)
+check('admin CAN offboard a user',
+  verdict({ jid: GROUP, participant: `${OWNER}@lid`, senderPn: OWNER, text: '!offboard 923219998877' }).handle, true)
 check('guest !deactivate is refused',
   verdict({ jid: GROUP, participant: `${GUEST}@lid`, senderPn: GUEST, text: '!deactivate' }).handle, false)
 check('other group still inactive',
@@ -105,12 +119,19 @@ for (let i = 0; i < 12; i++) {
   const v = verdict({ jid: GROUP, participant: `${OWNER}@lid`, senderPn: OWNER, text: `msg ${i}`, addressed: true })
   if (v.handle) ownerCount++
 }
-check('owner is never rate limited', ownerCount, 12)
+check('admin is never rate limited', ownerCount, 12)
+
+let owner2Count = 0
+for (let i = 0; i < 12; i++) {
+  const v = verdict({ jid: GROUP, participant: `${OWNER2}@lid`, senderPn: OWNER2, text: `msg ${i}`, addressed: true })
+  if (v.handle) owner2Count++
+}
+check('non-admin owner is rate limited like a guest', owner2Count, 4)
 
 // --- LID resolution -------------------------------------------------------
 contacts.remember('555888@lid', OWNER)
-check('owner recognised through the LID map',
-  verdict({ jid: GROUP, participant: '555888@lid', text: '!groups' }).role, 'owner')
+check('admin recognised through the LID map',
+  verdict({ jid: GROUP, participant: '555888@lid', text: '!groups' }).role, 'admin')
 
 await groups.deactivate(GROUP)
 

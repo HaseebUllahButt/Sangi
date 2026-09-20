@@ -279,6 +279,12 @@ async function runDueTasks(sock) {
       if (at > now + 5000) continue
       const jid = await resolveTarget(task, fp)
       if (!jid) throw new Error('cannot resolve target chat')
+      // A task may only aim at a chat the bot already trusts: the requester's
+      // own chat, an active group, or a known contact. This stops a session
+      // from DMing arbitrary numbers through the queue.
+      if ((task.target || task.targetJid) && burstGate && !burstGate(jid)) {
+        throw new Error(`untrusted task target ${jid}`)
+      }
       inFlight.add(fp)
       try {
         await execute(sock, jid, task)
