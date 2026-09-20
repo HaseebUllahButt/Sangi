@@ -44,5 +44,13 @@
     "doom_loop": "deny",
     "question": "deny",
     "browser": "allow"
+  },
+  "mcp": {
+    "moodle": {
+      "type": "local",
+      "command": ["uvx", "moodle-mcp", "serve"],
+      "enabled": true,
+      "environment": { "MOODLE_URL": "https://lms.nust.edu.pk" }
+    }
   }
 }
