@@ -19,9 +19,12 @@ Then edit `.env`:
 | Variable | What it is |
 |---|---|
 | `GROQ_API_KEY` | Groq key for voice-note transcription (free at console.groq.com) |
-| `ALLOWED_NUMBERS` | Your number(s), comma-separated, digits only — who can talk to the bot |
+| `ALLOWED_NUMBERS` | Owner number(s), comma-separated, digits only — owners get full access; unknown direct messages only get invite onboarding |
 | `OPENCODE_URL` | Brain server URL (default `http://127.0.0.1:4096`) |
 | `PAIR_PHONE_NUMBER` | Set to your number to get an 8-digit pairing code instead of a QR (handy headless) |
+| `BROWSER_STATE_KEY` | Base64-encoded 32-byte key for encrypted browser state |
+| `BROWSER_STATE_DIR` | Optional directory for encrypted browser state |
+| `BROWSER_EXECUTABLE_PATH` | Optional Chromium executable path |
 
 Start it:
 
@@ -35,7 +38,8 @@ On first run the bot prints a QR code (or pairing code) — scan it in WhatsApp 
 
 - Chat AI replies in your language, personality in `AGENTS.md`
 - Voice notes transcribed via Groq (`.ogg`)
-- Incoming images are passed to the assistant for inspection; image generation is not enabled
+- Incoming images are passed to the assistant for inspection
+- Unknown direct messages get invite-code onboarding without an LLM session
 - Scheduled tasks: drop JSON into `task-queue/` (see `AGENTS.md`)
 - Burst/multi-message sends, file delivery through `workspace/`
 

@@ -11,7 +11,10 @@
   "scripts": {
     "start": "node --env-file=.env index.js",
     "setup": "bash setup.sh",
-    "brain": "opencode serve --port 4096 --hostname 127.0.0.1"
+    "brain": "opencode serve --port 4096 --hostname 127.0.0.1",
+    "test": "node --test",
+    "test:access": "node test-access.js",
+    "test:syntax": "for f in $(git ls-files '*.js'); do node --check \"$f\"; done"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
