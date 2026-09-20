@@ -3,10 +3,17 @@
 // groups as part of the run and would otherwise rewrite real state.
 //
 //   CREDS_DIR=/tmp/sangi-test ALLOWED_NUMBERS=923001234567,923001112233 node test-access.js
-import * as access from './lib/access.js'
-import * as identity from './lib/identity.js'
-import * as groups from './lib/groups.js'
-import * as contacts from './lib/contacts.js'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+process.env.CREDS_DIR ||= mkdtempSync(join(tmpdir(), 'sangi-test-'))
+process.env.ALLOWED_NUMBERS ||= '923001234567,923001112233'
+
+const access = await import('./lib/access.js')
+const identity = await import('./lib/identity.js')
+const groups = await import('./lib/groups.js')
+const contacts = await import('./lib/contacts.js')
 
 const OWNER = '923001234567'
 const OWNER2 = '923001112233'
@@ -45,8 +52,8 @@ check('owner DM is handled',
   verdict({ jid: `${OWNER}@s.whatsapp.net`, senderPn: OWNER, text: 'hi' }).handle, true)
 check('second owner DM is handled',
   verdict({ jid: `${OWNER2}@s.whatsapp.net`, senderPn: OWNER2, text: 'hi' }).handle, true)
-check('stranger DM is refused',
-  verdict({ jid: `${GUEST}@s.whatsapp.net`, senderPn: GUEST, text: 'hi' }).handle, false)
+check('stranger DM enters onboarding',
+  verdict({ jid: `${GUEST}@s.whatsapp.net`, senderPn: GUEST, text: 'hi' }).handle, true)
 check('owner recognised via +92 formatting',
   verdict({ jid: `${OWNER}@s.whatsapp.net`, senderPn: `+${OWNER}`, text: 'hi' }).role, 'owner')
 
