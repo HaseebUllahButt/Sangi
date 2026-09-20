@@ -309,11 +309,10 @@ function infoError(info) {
   return info.error.message || info.error.data?.message || String(info.error)
 }
 
-// Free models on the opencode provider — tried in order when the primary
-// errors out, so a rate-limited or down model doesn't surface to the user.
+// Brain: muse spark 1.2 xhigh -> 1.3 xhigh -> codex Luna high (quota fallback)
 const MODEL_PRIMARY = process.env.BRAIN_MODEL || 'muse-spark-1.2-contributor-free'
 const MODEL_FALLBACKS = (process.env.BRAIN_FALLBACK_MODELS ||
-  'muse-spark-1.3-contributor-free,nemotron-3-ultra-free').split(',').map((s) => s.trim()).filter(Boolean)
+  'muse-spark-1.3-contributor-free,codex/luna').split(',').map((s) => s.trim()).filter(Boolean)
 const ASK_ATTEMPTS = 1 + MODEL_FALLBACKS.length
 
 const RATE_LIMIT_RE = /rate.?limit|too many|quota|throttl|429/i
@@ -329,10 +328,13 @@ function classifyFailure(status, body, err) {
 }
 
 function modelPayload(modelID) {
+  const isLuna = /luna/i.test(modelID)
+  const providerID = modelID.includes('/') ? modelID.split('/')[0] : 'opencode'
+  const id = modelID.includes('/') ? modelID.split('/')[1] : modelID
   return {
-    providerID: 'opencode',
-    modelID,
-    options: { reasoningEffort: 'high' },
+    providerID,
+    modelID: id,
+    options: { reasoningEffort: isLuna ? 'high' : 'xhigh' },
   }
 }
 

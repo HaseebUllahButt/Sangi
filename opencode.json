@@ -6,15 +6,10 @@
       "models": {
         "muse-spark-1.2-contributor-free": {
           "options": {
-            "reasoningEffort": "high"
-          }
-        },
-        "luna": {
-          "options": {
             "reasoningEffort": "xhigh"
           }
         },
-        "codex-luna": {
+        "muse-spark-1.3-contributor-free": {
           "options": {
             "reasoningEffort": "xhigh"
           }
@@ -25,7 +20,7 @@
       "models": {
         "luna": {
           "options": {
-            "reasoningEffort": "xhigh"
+            "reasoningEffort": "high"
           }
         }
       }
