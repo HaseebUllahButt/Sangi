@@ -208,6 +208,64 @@ export async function deleteSession(chatId) {
   }
 }
 
+// Long-lived sessions — compact when too large to avoid hallucination
+async function maybeCompactSession(chatId, sid) {
+  try {
+    const res = await fetch(`${BASE}/session/${sid}`)
+    if (!res.ok) return sid
+    const info = await res.json()
+    const tokens = info.tokens?.input || 0
+    const msgCount = info.time ? 0 : 0 // fallback, will fetch messages
+    if (tokens < 120000) return sid
+    // Fetch messages to summarize oldest half
+    const mr = await fetch(`${BASE}/session/${sid}/message`)
+    if (!mr.ok) return sid
+    const msgs = await mr.json()
+    if (!Array.isArray(msgs) || msgs.length < 40) return sid
+    const half = Math.floor(msgs.length / 2)
+    const old = msgs.slice(0, half)
+    const summaryText = old.map(m => (m.parts || []).filter(p=>p.type==='text').map(p=>p.text).join('\n')).join('\n---\n').slice(0, 8000)
+    if (!summaryText.trim()) return sid
+    // Save summary to central knowledge via file (avoid circular import)
+    try {
+      const { join } = await import('node:path')
+      const { writeFile, readFile, mkdir } = await import('node:fs/promises')
+      const kFile = join(__dirname, 'creds', 'knowledge.json')
+      let kData = { entries: [] }
+      try { kData = JSON.parse(await readFile(kFile, 'utf8')) } catch {}
+      kData.entries.push({ type: 'summary', key: `${chatId}:${Date.now()}`, value: summaryText.slice(0, 2000), meta: { sid, compacted: half }, at: Date.now() })
+      if (kData.entries.length > 200) kData.entries = kData.entries.slice(-200)
+      await mkdir(join(__dirname, 'creds'), { recursive: true })
+      await writeFile(kFile, JSON.stringify(kData, null, 2))
+    } catch {}
+    // Create new session with summary seed
+    const nr = await fetch(`${BASE}/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: `whatsapp-${chatId}` }),
+    })
+    if (!nr.ok) return sid
+    const { id: newId } = await nr.json()
+    // Seed new session with compacted summary
+    await fetch(`${BASE}/session/${newId}/message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ parts: [{ type: 'text', text: `[Compacted history — ${half} older messages summarized:]\n${summaryText.slice(0,1500)}` }], model: { providerID: 'opencode', modelID: 'muse-spark-1.2-contributor-free', options: { reasoningEffort: 'high' } } }),
+    }).catch(()=>{})
+    // Update map
+    const map = await loadSessions()
+    map[chatId] = newId
+    await saveSessions()
+    // Delete old session
+    await fetch(`${BASE}/session/${sid}`, { method: 'DELETE' }).catch(()=>{})
+    log('compacted', chatId, `(${msgs.length} msgs, ${tokens} tokens) -> new ${newId}`)
+    return newId
+  } catch (e) {
+    log('compact check failed:', e.message)
+    return sid
+  }
+}
+
 export function imagePart(filePath) {
   return { type: 'image', url: `file://${filePath}` }
 }
@@ -260,9 +318,11 @@ const ASK_ATTEMPTS = 1 + MODEL_FALLBACKS.length
 
 const RATE_LIMIT_RE = /rate.?limit|too many|quota|throttl|429/i
 const TRANSIENT_RE = /timeout|timed out|econnreset|socket hang|overloaded|unavailable|internal|bad gateway|502|503|504|connection/i
+const CONTEXT_RE = /context.*(too|long|large|limit)|token.*limit|max.*tokens|input.*too/i
 
 function classifyFailure(status, body, err) {
   const text = `${body || ''} ${err?.message || ''}`
+  if (CONTEXT_RE.test(text)) return 'context'
   if (status === 429 || RATE_LIMIT_RE.test(text)) return 'ratelimit'
   if (status === 408 || status >= 500 || (err && TRANSIENT_RE.test(text))) return 'transient'
   return 'fatal'
@@ -278,7 +338,9 @@ function modelPayload(modelID) {
 
 export async function ask(chatId, parts, retried = false) {
   const turnStartedAt = Date.now() - 1000
-  const sid = await ensureSession(chatId)
+  let sid = await ensureSession(chatId)
+  // Long-lived: compact if session grew too large before asking
+  sid = await maybeCompactSession(chatId, sid)
 
   // Walk the free-model ladder: rate limits and transient errors move to the
   // next model; fatal errors (e.g. bad request) stop early.
@@ -311,6 +373,14 @@ export async function ask(chatId, parts, retried = false) {
   }
 
   if (!res || !res.ok) {
+    if (failKind === 'context' && !retried) {
+      log('context limit hit, compacting and retrying', chatId)
+      const newSid = await maybeCompactSession(chatId, sid)
+      // if compact created new session, retry with it
+      if (newSid !== sid) return ask(chatId, parts, true)
+      await deleteSession(chatId)
+      return ask(chatId, parts, true)
+    }
     // a corrupt session also shows up as request failures — recreate it once,
     // which runs the whole ladder again with a clean session
     if (!retried) {
