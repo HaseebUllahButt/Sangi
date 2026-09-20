@@ -25,8 +25,11 @@ function resolveTarget(digits) {
   return wanted.length >= 8 ? `${wanted}@s.whatsapp.net` : null
 }
 
+import * as knowledge from './lib/knowledge.js'
+import * as dispatch from './lib/dispatch.js'
+
 async function main() {
-  await Promise.all([contacts.load(), groups.load(), behavior.load()])
+  await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), dispatch.load()])
 
   if (OWNER_NUMBERS.length === 0) {
     log('WARNING: ALLOWED_NUMBERS is empty — every direct message will be answered.')
@@ -52,9 +55,24 @@ function setupAutoRestart() {
   const trigger = (path) => {
     if (restarting) return
     if (timer) clearTimeout(timer)
-    timer = setTimeout(() => {
+    timer = setTimeout(async () => {
       restarting = true
       log('auto-restart: change detected in', path, '— restarting gracefully (context preserved)')
+      // Notify active chats that we're restarting — dispatch state and knowledge are persisted
+      try {
+        const { socket } = await import('./lib/context.js')
+        const sock = socket()
+        if (sock) {
+          const { activity } = await import('./scheduler.js')
+          // activity is a Map of jid -> lastActive
+          const now = Date.now()
+          for (const [jid, ts] of activity.entries()) {
+            if (now - ts < 5 * 60 * 1000) {
+              try { await sock.sendMessage(jid, { text: 'Restarting — your jobs will resume in a sec, context preserved.' }) } catch {}
+            }
+          }
+        }
+      } catch {}
       // Let current queues drain briefly, then exit for systemd to restart
       setTimeout(() => process.exit(0), 2500)
     }, 1500)

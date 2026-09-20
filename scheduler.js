@@ -18,7 +18,7 @@ async function sendMsg(sock, jid, content, opts) {
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const QUEUE_DIR = join(__dirname, 'task-queue')
-const activity = new Map()
+export const activity = new Map()
 
 // Task files are unlinked only after their job runs, and a burst of 10 messages
 // takes ~13s (paced at ~1.2s each) while the queue is scanned every 10s. Without

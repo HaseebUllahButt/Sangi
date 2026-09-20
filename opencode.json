@@ -8,6 +8,25 @@
           "options": {
             "reasoningEffort": "high"
           }
+        },
+        "luna": {
+          "options": {
+            "reasoningEffort": "xhigh"
+          }
+        },
+        "codex-luna": {
+          "options": {
+            "reasoningEffort": "xhigh"
+          }
+        }
+      }
+    },
+    "codex": {
+      "models": {
+        "luna": {
+          "options": {
+            "reasoningEffort": "xhigh"
+          }
         }
       }
     }
@@ -21,10 +40,7 @@
       "rm": "deny"
     },
     "read": {
-      "*": "allow",
-      "*.env": "deny",
-      "*.env.*": "deny",
-      "*.env.example": "allow"
+      "*": "allow"
     },
     "webfetch": "allow",
     "websearch": "allow",
