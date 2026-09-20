@@ -328,17 +328,11 @@ async function maybeCompactSession(chatId, sid) {
     const old = msgs.slice(0, half)
     const summaryText = old.map(m => (m.parts || []).filter(p=>p.type==='text').map(p=>p.text).join('\n')).join('\n---\n').slice(0, 8000)
     if (!summaryText.trim()) return sid
-    // Save summary to central knowledge via file (avoid circular import)
+    // Save summary to knowledge, owned by this chat — only visible to its owner
+    // (DM -> that user's digits, group -> the group jid), never to other users.
     try {
-      const { join } = await import('node:path')
-      const { writeFile, readFile, mkdir } = await import('node:fs/promises')
-      const kFile = join(__dirname, 'creds', 'knowledge.json')
-      let kData = { entries: [] }
-      try { kData = JSON.parse(await readFile(kFile, 'utf8')) } catch {}
-      kData.entries.push({ type: 'summary', key: `${chatId}:${Date.now()}`, value: summaryText.slice(0, 2000), meta: { sid, compacted: half }, at: Date.now() })
-      if (kData.entries.length > 200) kData.entries = kData.entries.slice(-200)
-      await mkdir(join(__dirname, 'creds'), { recursive: true })
-      await writeFile(kFile, JSON.stringify(kData, null, 2))
+      const { put } = await import('./lib/knowledge.js')
+      await put({ type: 'summary', key: `${chatId}:${Date.now()}`, value: summaryText.slice(0, 2000), meta: { sid, compacted: half }, owner: chatId })
     } catch {}
     // Create new session with summary seed
     const nr = await fetch(`${BASE}/session`, {
