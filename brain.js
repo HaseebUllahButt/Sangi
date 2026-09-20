@@ -7,6 +7,7 @@ import https from 'node:https'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const BASE = process.env.OPENCODE_URL || 'http://127.0.0.1:4096'
 const SESSION_FILE = join(__dirname, 'creds', 'wa-sessions.json')
+const STASH_DIR = join(__dirname, 'creds', 'stashed-sessions')
 const DATA_DIR = join(__dirname, 'downloads')
 const WORKSPACE = join(__dirname, 'workspace')
 const SEARCH_DIRS = [WORKSPACE, DATA_DIR, __dirname]
@@ -206,6 +207,107 @@ export async function deleteSession(chatId) {
     delete map[chatId]
     await saveSessions()
   }
+}
+
+// Stash current session for chatId without deleting server session — keeps history for later restore.
+// Exports messages to creds/stashed-sessions/<jid>--<ts>.json + .sid.json and removes local mapping.
+export async function stashSession(chatId) {
+  const map = await loadSessions()
+  const sid = map[chatId]
+  if (!sid) return null
+  try {
+    await mkdir(STASH_DIR, { recursive: true })
+    const ts = new Date().toISOString().replace(/[:.]/g, '-')
+    const safeJid = String(chatId).replace(/[^a-zA-Z0-9@_-]/g, '_')
+    // Try to capture number for later matching by digits
+    let number = ''
+    try {
+      const lidRaw = await readFile(join(__dirname, 'creds', 'lid-map.json'), 'utf8')
+      const lidMap = JSON.parse(lidRaw || '{}')
+      const pn = lidMap[chatId] || ''
+      if (pn) number = String(pn).replace(/[^0-9]/g, '')
+    } catch {}
+    if (!number) {
+      // fallback: chatId may be phone jid
+      const m = String(chatId).match(/(\d{6,})/)
+      if (m) number = m[1]
+    }
+    try {
+      const res = await fetch(`${BASE}/session/${sid}/message`)
+      if (res.ok) {
+        const data = await res.text()
+        await writeFile(join(STASH_DIR, `${safeJid}--${ts}.json`), data)
+      }
+    } catch {}
+    await writeFile(join(STASH_DIR, `${safeJid}--${ts}.sid.json`), JSON.stringify({ jid: chatId, sid, at: Date.now(), number }, null, 2))
+  } catch (e) {
+    console.log(new Date().toISOString(), '[brain] stash failed for', chatId, e.message)
+  }
+  delete map[chatId]
+  await saveSessions()
+  return sid
+}
+
+// Clear session for unverified users: stash if it was a previously verified session, otherwise just delete mapping.
+// Keeps server session alive for restore; unverified users end up with no local mapping → no context.
+export async function clearUnverifiedSession(chatId) {
+  const map = await loadSessions()
+  if (!map[chatId]) return
+  await stashSession(chatId)
+}
+
+// Restore most recent stashed session for chatId/number if available. Returns sid or null.
+export async function restoreStashedSession(chatId, number) {
+  const digits = String(number || '').replace(/[^0-9]/g, '')
+  try {
+    await mkdir(STASH_DIR, { recursive: true })
+    const files = await readdir(STASH_DIR)
+    const sidFiles = files.filter(f => f.endsWith('.sid.json'))
+    let candidates = []
+    const safeJid = String(chatId).replace(/[^a-zA-Z0-9@_-]/g, '_')
+    for (const f of sidFiles) {
+      try {
+        const content = JSON.parse(await readFile(join(STASH_DIR, f), 'utf8'))
+        const matchesJid = content.jid === chatId
+        const matchesNumber = digits && content.number && digits === String(content.number).replace(/[^0-9]/g, '')
+        const matchesFilename = f.startsWith(safeJid) || (digits && f.includes(digits))
+        if (matchesJid || matchesNumber || matchesFilename) {
+          const st = await stat(join(STASH_DIR, f))
+          candidates.push({ file: f, content, mtime: st.mtimeMs })
+        }
+      } catch {}
+    }
+    if (!candidates.length) return null
+    candidates.sort((a, b) => b.mtime - a.mtime)
+    const best = candidates[0]
+    const sid = best.content.sid
+    if (!sid) return null
+    // Check if server still has it
+    try {
+      const res = await fetch(`${BASE}/session/${sid}`)
+      if (res.ok) {
+        const map = await loadSessions()
+        map[chatId] = sid
+        await saveSessions()
+        console.log(new Date().toISOString(), '[brain] restored stashed session', chatId, '->', sid)
+        return sid
+      }
+    } catch {}
+    // Server lost it — create fresh session (stash remains as backup, history lost)
+    console.log(new Date().toISOString(), '[brain] stashed sid not on server, creating fresh for', chatId)
+    const map = await loadSessions()
+    if (map[chatId]) return map[chatId]
+    const nr = await fetch(`${BASE}/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: `whatsapp-${chatId}` }) })
+    if (nr.ok) {
+      const { id } = await nr.json()
+      map[chatId] = id
+      await saveSessions()
+      return id
+    }
+  } catch (e) {
+    console.log(new Date().toISOString(), '[brain] restore failed for', chatId, e.message)
+  }
+  return null
 }
 
 // Long-lived sessions — compact when too large to avoid hallucination
