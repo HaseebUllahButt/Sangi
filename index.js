@@ -27,9 +27,10 @@ function resolveTarget(digits) {
 
 import * as knowledge from './lib/knowledge.js'
 import * as dispatch from './lib/dispatch.js'
+import * as invite from './lib/invite.js'
 
 async function main() {
-  await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), dispatch.load()])
+  await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), dispatch.load(), invite.load()])
 
   if (OWNER_NUMBERS.length === 0) {
     log('WARNING: ALLOWED_NUMBERS is empty — every direct message will be answered.')
