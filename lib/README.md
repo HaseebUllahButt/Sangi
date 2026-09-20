@@ -1,18 +1,17 @@
-# lib/
+# lib/ — simple and clean
 
-`index.js` is wiring only. Each module here owns one thing.
+`index.js` is wiring only. Each module owns one thing.
 
 ## Flow of an incoming message
 
 ```
-connection.js   socket lifecycle, reconnect backoff, Baileys options
-   -> handler.js     dedupe -> resolve sender -> ask access.js -> queue per chat
-        -> access.js      THE policy. Decides handle / ignore. Nothing else does.
-        -> commands.js    !commands table (access already checked the caller)
-        -> parts.js       WhatsApp message -> agent parts (text/image/audio/file)
-        -> deliver.js     agent result -> WhatsApp messages
-             -> outbox.js      durable media queue with retry
-             -> messaging.js   sendText / sendMsg, chunking
+connection.js   socket + reconnect
+  -> handler.js     dedupe -> access check -> queue per chat
+    -> access.js      policy only
+    -> dispatch.js    calendar / PORTAL parallel sub-agents (reuse per parent)
+    -> knowledge.js   central repo for PORTAL workflows etc
+    -> parts.js       WA message -> agent parts
+    -> deliver.js     agent result -> WA (outbox + messaging)
 ```
 
 ## The access rules, in one place
