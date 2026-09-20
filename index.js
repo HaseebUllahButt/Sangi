@@ -28,9 +28,35 @@ function resolveTarget(digits) {
 import * as knowledge from './lib/knowledge.js'
 import * as dispatch from './lib/dispatch.js'
 import * as invite from './lib/invite.js'
+import * as alias from './lib/alias.js'
 
 async function main() {
-  await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), dispatch.load(), invite.load()])
+  await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), dispatch.load(), invite.load(), alias.load().catch(()=>{})])
+
+  // Enforce invariant: unverified users must have no LLM context.
+  // Stash and clear any wa-sessions that belong to now-unverified numbers so they always hit onboarding fresh.
+  // If they re-verify later, handler restores stashed session.
+  try {
+    const { readFile } = await import('node:fs/promises')
+    const waRaw = await readFile(join(ROOT, 'creds/wa-sessions.json'), 'utf8').catch(() => '{}')
+    const map = JSON.parse(waRaw || '{}')
+    const { stashSession } = await import('./brain.js')
+    for (const jid of Object.keys(map)) {
+      // Resolve number for this jid via contacts or digits
+      let digits = access.resolveSenderNumber({ jid, participant: '', senderPn: '' })
+      if (!digits) digits = digitsOf(jid)
+      if (!digits) continue
+      const force = access.isForceUnverified(digits)
+      const owner = access.isOwner(digits) && !force
+      const verified = !force && (owner || invite.isVerified(digits))
+      if (!verified && !owner) {
+        try { await stashSession(jid); log('cleared unverified session', jid, digits) } catch (e) { log('clear failed', jid, e.message) }
+      } else if (force) {
+        // force-unverified owners also cleared (offboarded)
+        try { await stashSession(jid); log('cleared force-unverified session', jid, digits) } catch {}
+      }
+    }
+  } catch (e) { log('unverified cleanup failed:', e.message) }
 
   if (OWNER_NUMBERS.length === 0) {
     log('WARNING: ALLOWED_NUMBERS is empty — every direct message will be answered.')
