@@ -8,9 +8,6 @@ task-queue/
 uploads/
 brain/
 node_modules/
-image_gen/.venv/
-image_gen/.flow/
-image_gen/jobs/
 __pycache__/
 *.log
 .git/
