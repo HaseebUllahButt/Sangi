@@ -176,7 +176,11 @@ async function loadSessions() {
 
 async function saveSessions() {
   await mkdir(dirname(SESSION_FILE), { recursive: true })
-  await writeFile(SESSION_FILE, JSON.stringify(sessionMap, null, 2))
+  const tmp = `${SESSION_FILE}.tmp-${process.pid}`
+  await writeFile(tmp, JSON.stringify(sessionMap, null, 2) + '\n')
+  await writeFile(`${SESSION_FILE}.bak`, JSON.stringify(sessionMap, null, 2) + '\n').catch(() => {})
+  const { rename } = await import('node:fs/promises')
+  await rename(tmp, SESSION_FILE)
 }
 
 async function ensureSession(chatId) {

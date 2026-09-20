@@ -91,10 +91,16 @@ export function log(...args) {
   console.log(new Date().toISOString(), '[scheduler]', ...args)
 }
 
-function dueAt(task) {
+async function dueAt(task, fp) {
   if (typeof task.at === 'string' && task.at.startsWith('+')) {
     const secs = Number(task.at.slice(1))
-    return Number.isFinite(secs) ? Date.now() + secs * 1000 : null
+    if (!Number.isFinite(secs)) return null
+    try {
+      const st = await stat(fp)
+      return st.mtimeMs + secs * 1000
+    } catch {
+      return Date.now() + secs * 1000
+    }
   }
   const t = Date.parse(task.at)
   return Number.isNaN(t) ? null : t
@@ -268,7 +274,7 @@ async function runDueTasks(sock) {
     if (inFlight.has(fp)) continue
     try {
       const task = JSON.parse(await readFile(fp, 'utf8'))
-      const at = dueAt(task)
+      const at = await dueAt(task, fp)
       if (at === null) throw new Error('bad "at": ' + task.at)
       if (at > now + 5000) continue
       const jid = await resolveTarget(task, fp)
