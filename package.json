@@ -18,6 +18,7 @@
     "@opencode-ai/plugin": "1.18.24",
     "@whiskeysockets/baileys": "^6.7.21",
     "lamejs": "^1.2.1",
+    "link-preview-js": "^3.2.0",
     "mammoth": "^1.12.1",
     "playwright": "1.63.0",
     "qrcode": "^1.5.4",
