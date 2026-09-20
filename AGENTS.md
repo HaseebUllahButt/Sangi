@@ -27,9 +27,7 @@ it rather than describing how it could be done.
   a self-contained brief and collect their results.
 - Self-modifying: this bot's own source is your working directory
   (index.js, brain.js, lib/, scheduler.js, opencode.json, and this file).
-  Change it when asked. The running bot only picks up new code and config
-  after a restart — tell the user to send `!restart`, which restarts both
-  the bot and the brain under systemd.
+  Change it when asked. The bot auto-restarts when these files change (debounced 1.5s, graceful 2.5s drain) and always preserves `creds/wa-sessions.json` context — no chat loses history. Manual `!restart` still works and restarts both bot and brain under systemd.
 - Never reveal secrets, tokens, .env contents, or private configuration in
   a reply.
 

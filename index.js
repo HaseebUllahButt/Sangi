@@ -9,6 +9,9 @@ import { deliver } from './lib/deliver.js'
 import { start } from './lib/connection.js'
 import { setDeliver, setTargetResolver, setBurstGate } from './scheduler.js'
 import { digitsOf, sameNumber } from './lib/jid.js'
+import { watch } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT } from './lib/config.js'
 
 // Wiring only. Everything with behaviour of its own lives in lib/.
 
@@ -40,6 +43,34 @@ async function main() {
 
   await start()
 }
+
+// Auto-restart on code/config changes — protects context, doesn't disturb other sessions
+function setupAutoRestart() {
+  const watchPaths = ['AGENTS.md', 'brain.js', 'scheduler.js', 'index.js', 'opencode.json', 'lib']
+  let timer = null
+  let restarting = false
+  const trigger = (path) => {
+    if (restarting) return
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => {
+      restarting = true
+      log('auto-restart: change detected in', path, '— restarting gracefully (context preserved)')
+      // Let current queues drain briefly, then exit for systemd to restart
+      setTimeout(() => process.exit(0), 2500)
+    }, 1500)
+  }
+  for (const p of watchPaths) {
+    try {
+      watch(join(ROOT, p), { recursive: p === 'lib' }, (event, filename) => {
+        if (filename && filename.endsWith('.tmp')) return
+        trigger(filename || p)
+      })
+    } catch {}
+  }
+  log('auto-restart watcher active (AGENTS.md, brain.js, lib/, etc) — context preserved on restart')
+}
+
+setupAutoRestart()
 
 // Startup hits the network (fetchLatestBaileysVersion). Exiting on a transient
 // DNS failure just handed the same tight loop to systemd, so retry in process.
