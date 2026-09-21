@@ -3,6 +3,7 @@ import { join, dirname, basename, isAbsolute, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import http from 'node:http'
 import https from 'node:https'
+import * as portal from './lib/portal.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const BASE = process.env.OPENCODE_URL || 'http://127.0.0.1:4096'
@@ -311,7 +312,7 @@ export async function restoreStashedSession(chatId, number) {
 }
 
 // Long-lived sessions — compact when too large to avoid hallucination
-async function maybeCompactSession(chatId, sid) {
+async function maybeCompactSession(chatId, sid, owner = '') {
   try {
     const res = await fetch(`${BASE}/session/${sid}`)
     if (!res.ok) return sid
@@ -342,11 +343,15 @@ async function maybeCompactSession(chatId, sid) {
     })
     if (!nr.ok) return sid
     const { id: newId } = await nr.json()
-    // Seed new session with compacted summary
+    // Seed new session with compacted summary — same tool gate as the caller,
+    // the model still runs a turn on the seed
+    const seedTools = await portal.toolMapFor(owner)
+    const seedBody = { parts: [{ type: 'text', text: `[Compacted history — ${half} older messages summarized:]\n${summaryText.slice(0,1500)}` }], model: { providerID: 'opencode', modelID: 'muse-spark-1.2-contributor-free', options: { reasoningEffort: 'high' } } }
+    if (seedTools) seedBody.tools = seedTools
     await fetch(`${BASE}/session/${newId}/message`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ parts: [{ type: 'text', text: `[Compacted history — ${half} older messages summarized:]\n${summaryText.slice(0,1500)}` }], model: { providerID: 'opencode', modelID: 'muse-spark-1.2-contributor-free', options: { reasoningEffort: 'high' } } }),
+      body: JSON.stringify(seedBody),
     }).catch(()=>{})
     // Update map
     const map = await loadSessions()
@@ -405,11 +410,13 @@ function infoError(info) {
   return info.error.message || info.error.data?.message || String(info.error)
 }
 
-// Brain: muse spark 1.2 xhigh -> 1.3 xhigh -> codex Luna high (quota fallback)
+// Brain: muse spark 1.2 xhigh -> 1.3 xhigh -> big-pickle (quota fallback).
+// codex/luna is dead config (empty provider url) and opencode-go needs a Go
+// subscription — neither can serve as a real fallback on this box.
 const MODEL_PRIMARY = process.env.BRAIN_MODEL || 'muse-spark-1.2-contributor-free'
 const MODEL_FALLBACKS = (process.env.BRAIN_FALLBACK_MODELS ||
-  'muse-spark-1.3-contributor-free,codex/luna').split(',').map((s) => s.trim()).filter(Boolean)
-const ASK_ATTEMPTS = 1 + MODEL_FALLBACKS.length
+  'muse-spark-1.3-contributor-free,opencode/big-pickle').split(',').map((s) => s.trim()).filter(Boolean)
+const DEFAULT_LADDER = [MODEL_PRIMARY, ...MODEL_FALLBACKS]
 
 const RATE_LIMIT_RE = /rate.?limit|too many|quota|throttl|429/i
 const TRANSIENT_RE = /timeout|timed out|econnreset|socket hang|overloaded|unavailable|internal|bad gateway|502|503|504|connection/i
@@ -424,35 +431,40 @@ function classifyFailure(status, body, err) {
 }
 
 function modelPayload(modelID) {
-  const isLuna = /luna/i.test(modelID)
   const providerID = modelID.includes('/') ? modelID.split('/')[0] : 'opencode'
   const id = modelID.includes('/') ? modelID.split('/')[1] : modelID
   return {
     providerID,
     modelID: id,
-    options: { reasoningEffort: isLuna ? 'high' : 'xhigh' },
+    options: { reasoningEffort: 'xhigh' },
   }
 }
 
-export async function ask(chatId, parts, retried = false) {
+export async function ask(chatId, parts, retried = false, models = null, owner = '') {
   const turnStartedAt = Date.now() - 1000
   let sid = await ensureSession(chatId)
   // Long-lived: compact if session grew too large before asking
-  sid = await maybeCompactSession(chatId, sid)
+  sid = await maybeCompactSession(chatId, sid, owner)
+  // Per-user Portal isolation: the caller's own portal-<digits>_* tools stay
+  // enabled, every other user's are disabled server-side for this turn.
+  const portalTools = await portal.toolMapFor(owner)
 
-  // Walk the free-model ladder: rate limits and transient errors move to the
-  // next model; fatal errors (e.g. bad request) stop early.
-  const models = [MODEL_PRIMARY, ...MODEL_FALLBACKS]
+  // Walk the model ladder: rate limits and transient errors move to the next
+  // model; fatal errors (e.g. bad request) stop early. Callers (dispatch) can
+  // pass their own ladder to pin a sub-agent to a specific model.
+  const ladder = Array.isArray(models) && models.length ? models : DEFAULT_LADDER
   let res = null
   let failKind = 'transient'
   let failWhy = 'opencode request failed'
-  let modelUsed = models[0]
-  for (let attempt = 0; attempt < ASK_ATTEMPTS; attempt++) {
-    modelUsed = models[attempt]
+  let modelUsed = ladder[0]
+  for (let attempt = 0; attempt < ladder.length; attempt++) {
+    modelUsed = ladder[attempt]
     let reqErr = null
     let resBody = ''
     try {
-      res = await postJson(`${BASE}/session/${sid}/message`, { parts, model: modelPayload(modelUsed) })
+      const payload = { parts, model: modelPayload(modelUsed) }
+      if (portalTools) payload.tools = portalTools
+      res = await postJson(`${BASE}/session/${sid}/message`, payload)
       resBody = res.ok ? '' : await res.text()
     } catch (err) {
       reqErr = err
@@ -465,7 +477,7 @@ export async function ask(chatId, parts, retried = false) {
     failKind = classifyFailure(res?.status || 0, resBody, reqErr)
     log('ask attempt', attempt + 1, `(${modelUsed})`, 'failed:', failKind, '-', failWhy.slice(0, 160))
     if (failKind === 'fatal') break
-    if (attempt + 1 < ASK_ATTEMPTS) {
+    if (attempt + 1 < ladder.length) {
       await new Promise((r) => setTimeout(r, failKind === 'ratelimit' ? 3000 : 1500))
     }
   }
@@ -473,17 +485,17 @@ export async function ask(chatId, parts, retried = false) {
   if (!res || !res.ok) {
     if (failKind === 'context' && !retried) {
       log('context limit hit, compacting and retrying', chatId)
-      const newSid = await maybeCompactSession(chatId, sid)
+      const newSid = await maybeCompactSession(chatId, sid, owner)
       // if compact created new session, retry with it
-      if (newSid !== sid) return ask(chatId, parts, true)
+      if (newSid !== sid) return ask(chatId, parts, true, models, owner)
       await deleteSession(chatId)
-      return ask(chatId, parts, true)
+      return ask(chatId, parts, true, models, owner)
     }
     // a corrupt session also shows up as request failures — recreate it once,
     // which runs the whole ladder again with a clean session
     if (!retried) {
       await deleteSession(chatId)
-      return ask(chatId, parts, true)
+      return ask(chatId, parts, true, models, owner)
     }
     const err = new Error(failWhy)
     err.kind = failKind
@@ -498,7 +510,7 @@ export async function ask(chatId, parts, retried = false) {
     const msg = infoError(info)
     if (!retried) {
       await deleteSession(chatId)
-      return ask(chatId, parts, true)
+      return ask(chatId, parts, true, models, owner)
     }
     const err = new Error(`brain error: ${msg.slice(0, 300)}`)
     err.kind = classifyFailure(0, msg)
@@ -508,7 +520,7 @@ export async function ask(chatId, parts, retried = false) {
   const truncated = ['length', 'unknown', 'error', 'aborted'].includes(info.finish)
   if (truncated && !retried) {
     log('truncated completion (finish:', info.finish + '), continuing')
-    const tail = await ask(chatId, [textPart('[Your previous reply was cut off mid-message. Continue from exactly where you stopped, do not repeat anything.]')], true)
+    const tail = await ask(chatId, [textPart('[Your previous reply was cut off mid-message. Continue from exactly where you stopped, do not repeat anything.]')], true, models, owner)
     const cur = { text: '', images: [], files: [] }
     for (const p of outParts) {
       if (p.type === 'text' && p.text) {

@@ -113,3 +113,14 @@ For enrolment requests on `portal.example.edu`, use the proven script instead of
 - Pass credentials only through environment variables, never as CLI arguments or files.
 - Verify the redirect to the course page. Use `--match` for the student's batch/program and `--try-all` when unsure.
 - If every section rejects the key, treat the key as wrong or inactive and say so.
+
+## Portal / PORTAL access (per-user)
+
+- Portal tools are per-user. A linked user's tools are prefixed `portal-<digits>_` (the `[Portal server: ...]` line in context names it — use only that prefix). If no `portal-*` tools exist in your tool set, this user has no linked account.
+- To link a user when they give you their PORTAL username + password in chat:
+
+      PORTAL_USER=<u> PORTAL_PASS=<p> node scripts/portal-setup.js --digits <their number>
+
+  Creds go through env vars only — never CLI args, never repeat them in replies. Their tools appear live, no restart.
+- To unlink: `node scripts/portal-setup.js --digits <their number> --remove`.
+- Prefer `portal-<digits>_*` tools for PORTAL questions (agenda, courses, grades, contents); the browser/enrol script is still the path for actions that change state.

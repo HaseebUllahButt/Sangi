@@ -15,15 +15,6 @@
           }
         }
       }
-    },
-    "codex": {
-      "models": {
-        "luna": {
-          "options": {
-            "reasoningEffort": "high"
-          }
-        }
-      }
     }
   },
   "permission": {
@@ -45,12 +36,5 @@
     "question": "deny",
     "browser": "allow"
   },
-  "mcp": {
-    "portal": {
-      "type": "local",
-      "command": ["uvx", "portal-mcp", "serve"],
-      "enabled": true,
-      "environment": { "PORTAL_URL": "https://portal.example.edu" }
-    }
-  }
+  "mcp": {}
 }
