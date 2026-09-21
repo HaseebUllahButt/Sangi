@@ -15,15 +15,6 @@
           }
         }
       }
-    },
-    "codex": {
-      "models": {
-        "luna": {
-          "options": {
-            "reasoningEffort": "high"
-          }
-        }
-      }
     }
   },
   "permission": {
@@ -45,12 +36,5 @@
     "question": "deny",
     "browser": "allow"
   },
-  "mcp": {
-    "moodle": {
-      "type": "local",
-      "command": ["uvx", "moodle-mcp", "serve"],
-      "enabled": true,
-      "environment": { "MOODLE_URL": "https://lms.nust.edu.pk" }
-    }
-  }
+  "mcp": {}
 }

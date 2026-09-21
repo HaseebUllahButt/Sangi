@@ -113,3 +113,14 @@ For enrolment requests on `lms.nust.edu.pk`, use the proven script instead of dr
 - Pass credentials only through environment variables, never as CLI arguments or files.
 - Verify the redirect to the course page. Use `--match` for the student's batch/program and `--try-all` when unsure.
 - If every section rejects the key, treat the key as wrong or inactive and say so.
+
+## Moodle / LMS access (per-user)
+
+- Moodle tools are per-user. A linked user's tools are prefixed `moodle-<digits>_` (the `[Moodle server: ...]` line in context names it — use only that prefix). If no `moodle-*` tools exist in your tool set, this user has no linked account.
+- To link a user when they give you their LMS username + password in chat:
+
+      MOODLE_USER=<u> MOODLE_PASS=<p> node scripts/moodle-setup.js --digits <their number>
+
+  Creds go through env vars only — never CLI args, never repeat them in replies. Their tools appear live, no restart.
+- To unlink: `node scripts/moodle-setup.js --digits <their number> --remove`.
+- Prefer `moodle-<digits>_*` tools for LMS questions (agenda, courses, grades, contents); the browser/enrol script is still the path for actions that change state.

@@ -3,6 +3,7 @@ import { join, dirname, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ask, textPart } from './brain.js'
 import { mimeFor } from './mime.js'
+import * as contacts from './lib/contacts.js'
 import { failureLine } from './lib/failure.js'
 import { record as recordSent } from './sent.js'
 
@@ -200,7 +201,9 @@ async function execute(sock, jid, task) {
   if (task.action === 'brain') {
     let out
     try {
-      out = await ask(jid, [textPart(task.text || '(your scheduled task)')])
+      // Owner for per-user tool gating: the task's target digits when set,
+      // else resolve the chat's number — a LID jid alone can't name a user.
+      out = await ask(jid, [textPart(task.text || '(your scheduled task)')], false, null, task.target || contacts.pnFor(jid) || '')
     } catch (err) {
       log('brain task failed:', err.message)
       out = { text: failureLine(err), images: [], files: [] }

@@ -29,6 +29,7 @@ import * as knowledge from './lib/knowledge.js'
 import * as dispatch from './lib/dispatch.js'
 import * as invite from './lib/invite.js'
 import * as alias from './lib/alias.js'
+import * as moodle from './lib/moodle.js'
 
 async function main() {
   await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), dispatch.load(), invite.load(), alias.load().catch(()=>{})])
@@ -42,6 +43,10 @@ async function main() {
     const map = JSON.parse(waRaw || '{}')
     const { stashSession } = await import('./brain.js')
     for (const jid of Object.keys(map)) {
+      // Dispatch sub-sessions (parentJid::type) are not contacts — the LID part
+      // resolves to an unverified-looking number and would get stashed, wiping
+      // the sub-agent's context on every restart.
+      if (jid.includes('::')) continue
       // Resolve number for this jid via contacts or digits
       let digits = access.resolveSenderNumber({ jid, participant: '', senderPn: '' })
       if (!digits) digits = digitsOf(jid)
@@ -70,6 +75,11 @@ async function main() {
   setBurstGate(access.canSendRepeatedly)
 
   outbox.startRetryLoop()
+
+  // Per-user Moodle MCP servers are registered on the brain at runtime (never
+  // in opencode.json — that would trigger the restart watcher). Re-sync them
+  // here so they survive restarts of either process.
+  moodle.syncLive().catch((e) => log('moodle sync failed:', e.message))
 
   await start()
 }
@@ -100,6 +110,14 @@ function setupAutoRestart() {
           }
         }
       } catch {}
+      // A dispatched sub-agent may still be running — the edit that triggered
+      // this restart may even have come from it. Give in-flight jobs time to
+      // land (cap 10 min) instead of killing them mid-run.
+      const deadline = Date.now() + 10 * 60 * 1000
+      while (dispatch.activeCount() > 0 && Date.now() < deadline) {
+        log('auto-restart: waiting on', dispatch.activeCount(), 'dispatch job(s)')
+        await new Promise((r) => setTimeout(r, 10_000))
+      }
       // Let current queues drain briefly, then exit for systemd to restart
       setTimeout(() => process.exit(0), 2500)
     }, 1500)
