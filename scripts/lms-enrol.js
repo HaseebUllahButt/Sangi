@@ -50,18 +50,18 @@ const KEY = arg('key', null)
 const SHOTS = arg('shots', 'workspace')
 const DRY = has('no-submit')
 
-if (!USER || !PASS) fail('missing LMS_USER/LMS_PASS env vars')
-if (!KEY) fail('missing --key')
-if (!COURSE && !COURSE_ID) fail('missing --course or --course-id')
-
-fs.mkdirSync(SHOTS, { recursive: true })
-
 const out = { ok: false, steps: [] }
 const note = (s, extra = {}) => { out.steps.push({ s, ...extra }); console.error('•', s) }
 function fail(msg, extra = {}) {
   out.error = msg; Object.assign(out, extra)
   console.log(JSON.stringify(out)); process.exit(1)
 }
+
+if (!USER || !PASS) fail('missing LMS_USER/LMS_PASS env vars')
+if (!KEY) fail('missing --key')
+if (!COURSE && !COURSE_ID) fail('missing --course or --course-id')
+
+fs.mkdirSync(SHOTS, { recursive: true })
 
 const browser = await chromium.launch({
   headless: true,
