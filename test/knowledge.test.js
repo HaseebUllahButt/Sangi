@@ -49,12 +49,17 @@ test('group-owned entries are visible only inside that group', async () => {
   const otherGroup = await knowledge.visibleTo({ number: BOB, jid: GROUP_B })
   assert.ok(keys(inGroup).includes(`summary:${GROUP_A}:1`))
   assert.ok(!keys(otherGroup).includes(`summary:${GROUP_A}:1`))
+  assert.ok(!keys(inGroup).includes('recipe:portal:enrol'))
+  assert.ok(!inGroup.some(e => (e.owner === ALICE || e.owner === BOB) && e.shared !== true))
 })
 
 test('shared entries are visible to everyone', async () => {
   await knowledge.put({ type: 'recipe', key: 'site:generic-login', value: 'generic steps', owner: ALICE, shared: true })
   const bob = await knowledge.visibleTo({ number: BOB })
   assert.ok(keys(bob).includes('recipe:site:generic-login'))
+  const group = await knowledge.visibleTo({ number: BOB, jid: GROUP_A })
+  assert.ok(keys(group).includes('recipe:site:generic-login'))
+  assert.ok(!group.some(e => (e.owner === ALICE || e.owner === BOB) && e.shared !== true))
 })
 
 test('legacy entries migrate to the primary owner and stay owner-only', async () => {
