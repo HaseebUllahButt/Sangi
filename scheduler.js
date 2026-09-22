@@ -19,6 +19,13 @@ async function sendMsg(sock, jid, content, opts) {
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const QUEUE_DIR = join(__dirname, 'task-queue')
+// Who queued each task file. The activity map only remembers chats seen since
+// boot, so a job scheduled for tomorrow would lose its requester across the
+// restart in between, and a rejection would have nowhere to be reported. The
+// origin is stamped on first sight, while the chat that wrote the file is still
+// the most recently active one.
+const ORIGIN_FILE = join(__dirname, 'creds', 'task-origins.json')
+let origins = null
 export const activity = new Map()
 
 // Task files are unlinked only after their job runs, and a burst of 10 messages
@@ -172,13 +179,52 @@ export function nextDailyAt(time, timezone = 'America/Los_Angeles', afterMs = Da
   throw new Error('could not resolve dailyAt ' + time + ' in ' + timezone)
 }
 
-async function resolveTarget(task, fp) {
-  if (task.targetJid && task.targetJid.includes('@')) return task.targetJid
-  if (task.target && targetResolver) {
-    const digits = String(task.target).replace(/[^0-9]/g, '')
-    const lid = targetResolver(digits)
-    if (lid) return lid
+async function loadOrigins() {
+  if (origins) return origins
+  try {
+    origins = JSON.parse(await readFile(ORIGIN_FILE, 'utf8'))
+  } catch {
+    origins = {}
   }
+  return origins
+}
+
+async function saveOrigins() {
+  try {
+    await mkdir(dirname(ORIGIN_FILE), { recursive: true })
+    await writeFile(ORIGIN_FILE, JSON.stringify(origins || {}, null, 2) + '\n')
+  } catch (err) {
+    log('could not persist task origins:', err.message)
+  }
+}
+
+// Stamp the requester onto a task the first time it is seen, and forget the
+// stamp once the file is gone. Deliberately not read from the task JSON: the
+// model writes that file, so a field it controls is not evidence of who asked.
+async function stampOrigin(f, fp) {
+  const map = await loadOrigins()
+  if (map[f]) return map[f]
+  const who = await nearestActiveChat(fp)
+  if (!who) return null
+  map[f] = who
+  await saveOrigins()
+  return who
+}
+
+async function forgetOrigin(f) {
+  const map = await loadOrigins()
+  if (!map[f]) return
+  delete map[f]
+  await saveOrigins()
+}
+
+async function resolveOrigin(f, fp) {
+  const map = await loadOrigins()
+  return map[f] || (await nearestActiveChat(fp))
+}
+
+// Which chat was talking when this file appeared.
+async function nearestActiveChat(fp) {
   try {
     const st = await stat(fp)
     const mtime = st.mtimeMs
@@ -195,6 +241,16 @@ async function resolveTarget(task, fp) {
   } catch {
     return null
   }
+}
+
+async function resolveTarget(task, fp) {
+  if (task.targetJid && task.targetJid.includes('@')) return task.targetJid
+  if (task.target && targetResolver) {
+    const digits = String(task.target).replace(/[^0-9]/g, '')
+    const lid = targetResolver(digits)
+    if (lid) return lid
+  }
+  return nearestActiveChat(fp)
 }
 
 async function execute(sock, jid, task) {
@@ -262,6 +318,16 @@ async function execute(sock, jid, task) {
   }
 }
 
+async function reportFailure(sock, origin, err) {
+  if (!origin) return
+  const why = String(err?.message || 'unknown reason').slice(0, 300)
+  try {
+    await sendMsg(sock, origin, { text: `Scheduled job didn't go through: ${why}.` }, {})
+  } catch (e) {
+    log('could not report failure to', origin, '-', e.message)
+  }
+}
+
 async function runDueTasks(sock) {
   let files
   try {
@@ -275,7 +341,11 @@ async function runDueTasks(sock) {
     if (!f.startsWith('task-') || !f.endsWith('.json')) continue
     const fp = join(QUEUE_DIR, f)
     if (inFlight.has(fp)) continue
+    let origin = null
     try {
+      // Stamped on every sweep, including sweeps where the task is not yet due,
+      // so a job scheduled for tomorrow still knows who asked for it.
+      origin = await stampOrigin(f, fp)
       const task = JSON.parse(await readFile(fp, 'utf8'))
       const at = await dueAt(task, fp)
       if (at === null) throw new Error('bad "at": ' + task.at)
@@ -298,13 +368,19 @@ async function runDueTasks(sock) {
           log('rescheduled task', task.id || f, 'for', task.at)
         } else {
           await unlink(fp).catch(() => {})
+          await forgetOrigin(f)
         }
       } finally {
         inFlight.delete(fp)
       }
     } catch (err) {
       log('task failed:', f, err.message)
+      // The chat that queued this was told the job was set. Staying quiet here
+      // is what turned a rejected task into a silent no-op the user only found
+      // out about when the message never arrived.
+      await reportFailure(sock, origin || (await resolveOrigin(f, fp)), err)
       await unlink(fp).catch(() => {})
+      await forgetOrigin(f)
     }
   }
 }
