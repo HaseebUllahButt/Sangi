@@ -7,7 +7,7 @@ import * as outbox from './lib/outbox.js'
 import * as access from './lib/access.js'
 import { deliver } from './lib/deliver.js'
 import { start } from './lib/connection.js'
-import { setDeliver, setTargetResolver, setBurstGate } from './scheduler.js'
+import { setDeliver, setTargetResolver, setBurstGate, setPrivilegedOrigin } from './scheduler.js'
 import { digitsOf, sameNumber } from './lib/jid.js'
 import { watch } from 'node:fs'
 import { join } from 'node:path'
@@ -73,6 +73,12 @@ async function main() {
   setDeliver((jid, out) => deliver(jid, out, undefined))
   setTargetResolver(resolveTarget)
   setBurstGate(access.canSendRepeatedly)
+  // A task queued from the admin's or an owner's own chat may name a number
+  // that isn't a saved contact — that is them telling the bot who to text.
+  setPrivilegedOrigin((jid) => {
+    const digits = access.resolveSenderNumber({ jid, participant: '', senderPn: '' }) || digitsOf(jid)
+    return Boolean(digits) && (access.isAdmin(digits) || access.isOwner(digits))
+  })
 
   outbox.startRetryLoop()
 
