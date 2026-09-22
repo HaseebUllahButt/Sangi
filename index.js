@@ -27,6 +27,7 @@ function resolveTarget(digits) {
 
 import * as knowledge from './lib/knowledge.js'
 import * as dispatch from './lib/dispatch.js'
+import * as handler from './lib/handler.js'
 import * as invite from './lib/invite.js'
 import * as alias from './lib/alias.js'
 import * as portal from './lib/portal.js'
@@ -118,11 +119,14 @@ function setupAutoRestart() {
       } catch {}
       // A dispatched sub-agent may still be running — the edit that triggered
       // this restart may even have come from it. Give in-flight jobs time to
-      // land (cap 10 min) instead of killing them mid-run.
+      // land (cap 10 min) instead of killing them mid-run. The same goes for an
+      // ordinary reply: editing lib/ or scheduler.js is exactly what the bot
+      // does while debugging itself, so the turn that triggered this restart is
+      // usually still mid-answer.
       const deadline = Date.now() + 10 * 60 * 1000
-      while (dispatch.activeCount() > 0 && Date.now() < deadline) {
-        log('auto-restart: waiting on', dispatch.activeCount(), 'dispatch job(s)')
-        await new Promise((r) => setTimeout(r, 10_000))
+      while ((dispatch.activeCount() > 0 || handler.activeReplies() > 0) && Date.now() < deadline) {
+        log('auto-restart: waiting on', dispatch.activeCount(), 'dispatch job(s) and', handler.activeReplies(), 'reply/replies')
+        await new Promise((r) => setTimeout(r, 5_000))
       }
       // Let current queues drain briefly, then exit for systemd to restart
       setTimeout(() => process.exit(0), 2500)
