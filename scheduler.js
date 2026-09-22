@@ -66,6 +66,7 @@ async function sendBurst(sock, jid, messages, everySeconds) {
 let deliverFn = null
 let targetResolver = null
 let burstGate = null
+let privilegedOrigin = null
 
 export function setDeliver(fn) {
   deliverFn = fn
@@ -78,6 +79,11 @@ export function setTargetResolver(fn) {
 // Decides whether a chat may receive a repeated burst rather than one message.
 export function setBurstGate(fn) {
   burstGate = fn
+}
+
+// Answers "did an admin/owner chat queue this?" for a candidate origin jid.
+export function setPrivilegedOrigin(fn) {
+  privilegedOrigin = fn
 }
 
 export function noteUserMessage(jid) {
@@ -318,6 +324,11 @@ async function execute(sock, jid, task) {
   }
 }
 
+function describeTarget(task, jid) {
+  const digits = String(task.target || '').replace(/[^0-9]/g, '')
+  return digits || String(jid || '').split('@')[0] || 'that chat'
+}
+
 async function reportFailure(sock, origin, err) {
   if (!origin) return
   const why = String(err?.message || 'unknown reason').slice(0, 300)
@@ -350,13 +361,17 @@ async function runDueTasks(sock) {
       const at = await dueAt(task, fp)
       if (at === null) throw new Error('bad "at": ' + task.at)
       if (at > now + 5000) continue
+      if (!origin) origin = await resolveOrigin(f, fp)
       const jid = await resolveTarget(task, fp)
       if (!jid) throw new Error('cannot resolve target chat')
       // A task may only aim at a chat the bot already trusts: the requester's
-      // own chat, an active group, or a known contact. This stops a session
-      // from DMing arbitrary numbers through the queue.
+      // own chat, an active group, or a known contact. This stops a guest's
+      // session from DMing arbitrary numbers through the queue. An admin or
+      // owner naming a number in their own chat is an explicit instruction, so
+      // their tasks reach it; the burst cap in execute() still applies.
       if ((task.target || task.targetJid) && burstGate && !burstGate(jid)) {
-        throw new Error(`untrusted task target ${jid}`)
+        const trusted = privilegedOrigin && origin ? privilegedOrigin(origin) : false
+        if (!trusted) throw new Error(`${describeTarget(task, jid)} is not in your contacts, so I did not message them`)
       }
       inFlight.add(fp)
       try {
