@@ -425,6 +425,24 @@ function modelPayload(modelID) {
   }
 }
 
+// The brain emits a text part for every step it takes, so a turn with tool calls
+// arrives as ["on it", "checking now", "<the actual answer>"]. Concatenating all
+// of them is what made replies read like a running commentary. Only the text the
+// model wrote after its last tool call is the answer; everything before it is
+// narration the user never asked for. A turn with no tools has nothing to strip.
+function answerParts(outParts) {
+  let lastTool = -1
+  for (let i = 0; i < outParts.length; i++) {
+    const t = outParts[i]?.type
+    if (t === 'tool' || t === 'tool-invocation' || t === 'tool-result') lastTool = i
+  }
+  if (lastTool < 0) return outParts
+  const tail = outParts.slice(lastTool + 1)
+  // A turn that ended on a tool call with nothing after it still has to say
+  // something, so fall back to the full set rather than delivering silence.
+  return tail.some((p) => p.type === 'text' && String(p.text || '').trim()) ? tail : outParts
+}
+
 export async function ask(chatId, parts, retried = false, models = null, owner = '') {
   const turnStartedAt = Date.now() - 1000
   let sid = await ensureSession(chatId)
@@ -504,7 +522,7 @@ export async function ask(chatId, parts, retried = false, models = null, owner =
     log('truncated completion (finish:', info.finish + '), continuing')
     const tail = await ask(chatId, [textPart('[Your previous reply was cut off mid-message. Continue from exactly where you stopped, do not repeat anything.]')], true, models, owner)
     const cur = { text: '', images: [], files: [] }
-    for (const p of outParts) {
+    for (const p of answerParts(outParts)) {
       if (p.type === 'text' && p.text) {
         if (cur.text) cur.text += '\n'
         cur.text += p.text.trim()
@@ -514,15 +532,17 @@ export async function ask(chatId, parts, retried = false, models = null, owner =
   }
 
   const result = { text: '', images: [], files: [] }
-  for (const p of outParts) {
+  // Narration is dropped, but attachments the turn produced along the way are
+  // still the user's — collect those from every part.
+  for (const p of answerParts(outParts)) {
     if (p.type === 'text' && p.text) {
       if (result.text) result.text += '\n'
       result.text += p.text.trim()
-    } else if (p.type === 'image' && p.url) {
-      result.images.push(p.url)
-    } else if (p.type === 'file' && p.path) {
-      result.files.push({ path: p.path, name: basename(p.path) })
     }
+  }
+  for (const p of outParts) {
+    if (p.type === 'image' && p.url) result.images.push(p.url)
+    else if (p.type === 'file' && p.path) result.files.push({ path: p.path, name: basename(p.path) })
   }
   result.images = result.images.slice(0, 1)
   result.text = result.text.replace(/\n{3,}/g, '\n\n').trim()
@@ -552,4 +572,4 @@ export async function ask(chatId, parts, retried = false, models = null, owner =
   return result
 }
 
-export { textPart }
+export { textPart, answerParts }
