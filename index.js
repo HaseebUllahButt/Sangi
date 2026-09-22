@@ -112,7 +112,7 @@ function setupAutoRestart() {
           const now = Date.now()
           for (const [jid, ts] of activity.entries()) {
             if (now - ts < 5 * 60 * 1000) {
-              try { await sock.sendMessage(jid, { text: 'Restarting — your jobs will resume in a sec, context preserved.' }) } catch {}
+              try { await sock.sendMessage(jid, { text: 'Restarting, back in a few seconds. Nothing lost.' }) } catch {}
             }
           }
         }
