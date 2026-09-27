@@ -395,12 +395,12 @@ function infoError(info) {
   return info.error.message || info.error.data?.message || String(info.error)
 }
 
-// Brain: muse spark 1.2 xhigh -> 1.3 xhigh -> big-pickle (quota fallback).
+// Brain: muse spark 1.3 xhigh -> 1.2 xhigh -> big-pickle (quota fallback).
 // codex/luna is dead config (empty provider url) and opencode-go needs a Go
 // subscription — neither can serve as a real fallback on this box.
-const MODEL_PRIMARY = process.env.BRAIN_MODEL || 'muse-spark-1.2-contributor-free'
+const MODEL_PRIMARY = process.env.BRAIN_MODEL || 'muse-spark-1.3-contributor-free'
 const MODEL_FALLBACKS = (process.env.BRAIN_FALLBACK_MODELS ||
-  'muse-spark-1.3-contributor-free,opencode/big-pickle').split(',').map((s) => s.trim()).filter(Boolean)
+  'muse-spark-1.2-contributor-free,opencode/big-pickle').split(',').map((s) => s.trim()).filter(Boolean)
 const DEFAULT_LADDER = [MODEL_PRIMARY, ...MODEL_FALLBACKS]
 
 const RATE_LIMIT_RE = /rate.?limit|too many|quota|throttl|429/i
