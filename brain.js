@@ -314,6 +314,33 @@ export async function restoreStashedSession(chatId, number) {
 // Long-lived sessions — compact when too large to avoid hallucination
 const COMPACT_CONTEXT_TOKENS = Number(process.env.BRAIN_COMPACT_TOKENS || 45000)
 const COMPACT_MESSAGE_COUNT = Number(process.env.BRAIN_COMPACT_MESSAGES || 80)
+const STALE_TURN_MS = Number(process.env.BRAIN_STALE_TURN_MS || 5 * 60 * 1000)
+
+function activeAssistantMessage(message) {
+  const info = message?.info || {}
+  return info.role === 'assistant' && info.finish == null && !info.time?.completed && !info.error
+}
+
+async function recoverStaleSession(chatId, sid) {
+  try {
+    const response = await fetch(`${BASE}/session/${sid}/message`)
+    if (!response.ok) return sid
+    const messages = await response.json()
+    const now = Date.now()
+    const stale = messages.find((message) => {
+      if (!activeAssistantMessage(message)) return false
+      const created = Number(message.info?.time?.created || 0)
+      return created > 0 && now - created >= STALE_TURN_MS
+    })
+    if (!stale) return sid
+    log('discarding stale opencode turn for', chatId)
+    await deleteSession(chatId)
+    return ensureSession(chatId)
+  } catch (err) {
+    log('stale session check failed:', err.message)
+    return sid
+  }
+}
 
 async function maybeCompactSession(chatId, sid, force = false) {
   try {
@@ -325,7 +352,7 @@ async function maybeCompactSession(chatId, sid, force = false) {
     let lastSummaryIndex = -1
     for (let i = msgs.length - 1; i >= 0; i--) {
       const info = msgs[i]?.info || {}
-      if (!latest && (info.role || msgs[i]?.role) === 'assistant') latest = msgs[i]
+      if (!latest && (info.role || msgs[i]?.role) === 'assistant' && info.time?.completed) latest = msgs[i]
       if (info.role === 'assistant' && info.summary && info.finish && !info.error) {
         lastSummaryIndex = i
         break
@@ -447,6 +474,7 @@ function answerParts(outParts) {
 export async function ask(chatId, parts, retried = false, models = null, owner = '') {
   const turnStartedAt = Date.now() - 1000
   let sid = await ensureSession(chatId)
+  sid = await recoverStaleSession(chatId, sid)
   // Long-lived: compact if session grew too large before asking
   sid = await maybeCompactSession(chatId, sid)
   // Per-user Portal isolation: the caller's own portal-<digits>_* tools stay
