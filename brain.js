@@ -10,31 +10,72 @@ const BASE = process.env.OPENCODE_URL || 'http://127.0.0.1:4096'
 const SESSION_FILE = join(__dirname, 'creds', 'wa-sessions.json')
 const STASH_DIR = join(__dirname, 'creds', 'stashed-sessions')
 const DATA_DIR = join(__dirname, 'downloads')
-const WORKSPACE = join(__dirname, 'workspace')
+// Overridable so tests can point at a scratch directory instead of the live
+// workspace, which the running bot scans on every turn.
+const WORKSPACE = process.env.WORKSPACE_DIR || join(__dirname, 'workspace')
 const SEARCH_DIRS = [WORKSPACE, DATA_DIR, __dirname]
 const OPENCODE_TIMEOUT_MS = 20 * 60 * 1000
-const WORKSPACE_DELIVERABLE = /\.(?:png|jpe?g|webp|bmp|gif|pdf|docx?|xlsx?|csv|txt|zip|mp3|mp4|ogg|svg)$/i
-const MAX_WORKSPACE_OUTPUTS = 5
+const MAX_WORKSPACE_OUTPUTS = 8
+
+// Directories that never hold a deliverable and can be enormous. Walking into
+// node_modules/.git would turn every reply into a slow scan and attach source
+// files nobody asked for.
+const WALK_SKIP_DIRS = new Set([
+  'node_modules', '.git', '.hg', '.svn', '__pycache__', '.venv', 'venv', 'env',
+  'dist', 'build', 'out', '.next', '.nuxt', '.cache', '.npm', '.local', '.config',
+  'site-packages', '.mypy_cache', '.pytest_cache', '.ruff_cache', 'coverage', '.tox',
+])
+const WALK_MAX_DEPTH = 6
+const WALK_MAX_SCAN = 5000
+
+// Extensions safe to auto-attach from workspace/. Documents, media, archives and
+// notebooks the agent produced. Code/HTML is deliberately absent so a build tree
+// does not arrive as fifty attachments; those are attached only when the reply
+// names them (see findMentionedFiles).
+const WORKSPACE_DELIVERABLE = /\.(?:png|jpe?g|webp|bmp|gif|tiff?|svg|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub|csv|tsv|txt|md|markdown|json|ipynb|zip|7z|rar|gz|tgz|tar|mp3|wav|m4a|mp4|webm|mov|ogg)$/i
+// Broader set, used only when the reply explicitly references a file by name.
+const MENTIONED_FILE = /\.(?:png|jpe?g|webp|bmp|gif|tiff?|svg|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub|csv|tsv|txt|md|markdown|json|ipynb|zip|7z|rar|gz|tgz|tar|mp3|wav|m4a|mp4|webm|mov|ogg|html?|xml|ya?ml|py|js|mjs|cjs|ts|tsx|jsx|sh|css|sql|tex|log|toml|ini)$/i
+
+// Recursive, bounded file listing. Deliverables routinely land in subfolders
+// (workspace/lms-lecture-slides/<course>/<file>), which a flat readdir missed
+// entirely — the agent downloaded a file and then watched the user ask for it.
+async function walkFiles(root, { maxDepth = WALK_MAX_DEPTH, maxScan = WALK_MAX_SCAN, filter = null } = {}) {
+  const out = []
+  let scanned = 0
+  const stack = [{ dir: root, depth: 0 }]
+  while (stack.length) {
+    const { dir, depth } = stack.pop()
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (++scanned > maxScan) return out
+      if (entry.isDirectory()) {
+        if (depth >= maxDepth || entry.name.startsWith('.') || WALK_SKIP_DIRS.has(entry.name)) continue
+        stack.push({ dir: join(dir, entry.name), depth: depth + 1 })
+      } else if (entry.isFile()) {
+        if (!filter || filter(entry.name)) out.push(join(dir, entry.name))
+      }
+    }
+  }
+  return out
+}
 
 // AGENTS.md promises that whatever the agent leaves in workspace/ comes back over
 // WhatsApp. This catches files made by tools without requiring the agent to put
 // an implementation-specific marker in its reply.
 async function collectWorkspaceOutputs(since, already) {
   const taken = new Set((already || []).map((file) => file.path))
-  let names
-  try {
-    names = await readdir(WORKSPACE)
-  } catch {
-    return []
-  }
+  const paths = await walkFiles(WORKSPACE, { filter: (name) => WORKSPACE_DELIVERABLE.test(name) })
   const fresh = []
-  for (const name of names) {
-    if (!WORKSPACE_DELIVERABLE.test(name)) continue
-    const path = join(WORKSPACE, name)
+  for (const path of paths) {
     if (taken.has(path)) continue
     try {
       const st = await stat(path)
-      if (st.isFile() && st.mtimeMs >= since) fresh.push({ path, name, at: st.mtimeMs })
+      if (st.isFile() && st.mtimeMs >= since) fresh.push({ path, name: basename(path), at: st.mtimeMs })
     } catch {}
   }
   fresh.sort((a, b) => a.at - b.at)
@@ -144,25 +185,83 @@ function postJson(url, payload, timeoutMs = OPENCODE_TIMEOUT_MS) {
   })
 }
 
+// Pull file references out of a reply. Backticked names win because they can
+// contain spaces; bare tokens are the fallback. Names are matched against a
+// recursive basename index, so `Lab 3 Manual.docx` resolves even when the agent
+// only wrote the bare filename and the file sits in a course subfolder.
 async function findMentionedFiles(text) {
-  const found = []
-  const seen = new Set()
-  const re = /file:\/\/([^\s"'`<>|)]+)|([^\s"'`<>|)]+\.(?:pdf|png|jpe?g|webp|gif|docx?|xlsx?|csv|txt|zip|mp3|mp4|ogg|html?))\b/gi
-  let m
-  while ((m = re.exec(text))) {
-    const raw = (m[1] || m[2]).replace(/[.,;:!?]+$/, '')
-    const candidates = isAbsolute(raw) ? [raw] : SEARCH_DIRS.map((d) => join(d, raw))
-    for (const p of candidates) {
-      try {
-        const st = await stat(p)
-        if (st.isFile() && !seen.has(p)) {
-          seen.add(p)
-          found.push(p)
-        }
-      } catch {}
-    }
+  const raw = String(text || '')
+  const refs = []
+  const seenRef = new Set()
+  const add = (value) => {
+    const clean = String(value || '').replace(/[.,;:!?]+$/, '').trim()
+    if (!clean || !MENTIONED_FILE.test(clean) || seenRef.has(clean)) return
+    seenRef.add(clean)
+    refs.push(clean)
   }
-  return found.slice(0, 1)
+  let m
+  const backtick = /`([^`\n]+\.(?:[a-z0-9]{1,8}))`/gi
+  while ((m = backtick.exec(raw))) add(m[1])
+  const bare = /file:\/\/([^\s"'`<>|)]+)|([^\s"'`<>|)]+\.(?:[a-z0-9]{1,8}))\b/gi
+  while ((m = bare.exec(raw))) add(m[1] || m[2])
+  if (!refs.length) return []
+
+  let index = null
+  const basenameIndex = async () => {
+    if (index) return index
+    index = new Map()
+    const dirs = [WORKSPACE, DATA_DIR]
+    for (const dir of dirs) {
+      for (const p of await walkFiles(dir, { filter: (name) => MENTIONED_FILE.test(name) })) {
+        const base = basename(p)
+        if (!index.has(base)) index.set(base, p)
+      }
+    }
+    try {
+      for (const name of await readdir(__dirname)) {
+        if (MENTIONED_FILE.test(name) && !index.has(name)) index.set(name, join(__dirname, name))
+      }
+    } catch {}
+    return index
+  }
+
+  const found = []
+  const seenPath = new Set()
+  for (const ref of refs) {
+    let hit = null
+    const clean = ref.replace(/^\.\//, '')
+    if (isAbsolute(clean)) {
+      hit = await stat(clean).then((st) => (st.isFile() ? clean : null)).catch(() => null)
+    } else {
+      for (const dir of SEARCH_DIRS) {
+        const p = join(dir, clean)
+        hit = await stat(p).then((st) => (st.isFile() ? p : null)).catch(() => null)
+        if (hit) break
+      }
+      if (!hit) {
+        const idx = await basenameIndex()
+        const base = basename(clean)
+        hit = idx.get(base) || null
+        // The agent often names a file without its leading words ("Notebook.ipynb"
+        // for "Lab 3 Notebook.ipynb"). Accept a unique whole-word suffix match.
+        if (!hit) {
+          const matches = []
+          for (const [name, path] of idx) {
+            if (name.endsWith(base) && (name.length === base.length || name[name.length - base.length - 1] === ' ')) {
+              matches.push(path)
+            }
+          }
+          if (matches.length === 1) hit = matches[0]
+        }
+      }
+    }
+    if (hit && !seenPath.has(hit)) {
+      seenPath.add(hit)
+      found.push(hit)
+    }
+    if (found.length >= 3) break
+  }
+  return found
 }
 
 let sessionMap = null
@@ -601,4 +700,4 @@ export async function ask(chatId, parts, retried = false, models = null, owner =
   return result
 }
 
-export { textPart, answerParts }
+export { textPart, answerParts, collectWorkspaceOutputs, findMentionedFiles }
