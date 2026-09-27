@@ -619,9 +619,12 @@ export async function ask(chatId, parts, retried = false, models = null, owner =
       await maybeCompactSession(chatId, sid, true)
       return ask(chatId, parts, true, models, owner)
     }
-    // a corrupt session also shows up as request failures — recreate it once,
-    // which runs the whole ladder again with a clean session
-    if (!retried) {
+    // A corrupt session also shows up as request failures — recreate it once and
+    // run the whole ladder again. A network/rate-limit failure is not the
+    // session's fault, though, and recreating it would throw away the entire
+    // conversation to no benefit, so those surface as-is.
+    const sessionAtFault = failKind === 'fatal' || failKind === 'context'
+    if (!retried && sessionAtFault) {
       await deleteSession(chatId)
       return ask(chatId, parts, true, models, owner)
     }
@@ -636,12 +639,15 @@ export async function ask(chatId, parts, retried = false, models = null, owner =
 
   if (info.error) {
     const msg = infoError(info)
-    if (!retried) {
+    const kind = classifyFailure(0, msg)
+    // Same reasoning as above: only a fatal or context error justifies dropping
+    // the session. A transient model error must not cost the user their history.
+    if (!retried && (kind === 'fatal' || kind === 'context')) {
       await deleteSession(chatId)
       return ask(chatId, parts, true, models, owner)
     }
     const err = new Error(`brain error: ${msg.slice(0, 300)}`)
-    err.kind = classifyFailure(0, msg)
+    err.kind = kind
     throw err
   }
 
