@@ -353,7 +353,8 @@ async function maybeCompactSession(chatId, sid, force = false) {
 }
 
 export function imagePart(filePath) {
-  return { type: 'image', url: `file://${filePath}` }
+  // opencode serve rejects {type:"image"} for inputs — images go in as files.
+  return filePart(filePath)
 }
 
 const FILE_MIME_BY_EXT = {
