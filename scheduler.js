@@ -92,12 +92,18 @@ export function noteUserMessage(jid) {
 
 export function noteReply() {}
 
+let schedulerTimer = null
+
 export async function startScheduler(sock) {
   await mkdir(QUEUE_DIR, { recursive: true })
   const tick = async () => {
     await runDueTasks(sock)
   }
-  setInterval(tick, 10000)
+  // start() runs again on every reconnect. Without clearing the previous timer
+  // each reconnect stacked another 10s loop that scanned the queue forever.
+  if (schedulerTimer) clearInterval(schedulerTimer)
+  schedulerTimer = setInterval(tick, 10000)
+  schedulerTimer.unref?.()
   tick()
 }
 
