@@ -9,7 +9,7 @@ export const DIRS = {
   // live auth/state folder.
   creds: process.env.CREDS_DIR || join(ROOT, 'creds'),
   downloads: join(ROOT, 'downloads'),
-  workspace: join(ROOT, 'workspace'),
+  workspace: process.env.WORKSPACE_DIR || join(ROOT, 'workspace'),
   outbox: join(ROOT, 'outbox'),
   logs: join(ROOT, 'logs'),
   taskQueue: join(ROOT, 'task-queue'),
@@ -43,11 +43,14 @@ const adminFromEnv = String(process.env.ADMIN_NUMBER || process.env.ADMIN_NUMBER
 export const ADMIN_NUMBERS = adminFromEnv.length ? adminFromEnv : OWNER_NUMBERS.slice(0, 1)
 
 export const BRAIN_URL = process.env.OPENCODE_URL || 'http://127.0.0.1:4096'
+export const RESTART_EXIT_CODE = 75
 export const PAIR_PHONE_NUMBER = digitsOf(process.env.PAIR_PHONE_NUMBER)
 
 export const LIMITS = {
   maxText: 3900,
-  maxFile: 60 * 1024 * 1024,
+  // WhatsApp documents go up to 2GB; 512MB keeps sends in RAM safely
+  // (the whole file is buffered for upload) while covering lecture zips.
+  maxFile: 512 * 1024 * 1024,
   maxImage: 16 * 1024 * 1024,
   maxDocxChars: 12000,
 }
