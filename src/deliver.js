@@ -141,7 +141,7 @@ async function materialise(url) {
 export async function deliver(jid, out, quoted, { linkOnly = false } = {}) {
   if (linkOnly) {
     const link = landingPageLink(out.text)
-    await sendText(jid, link || 'I made the landing page, but there is no public link yet.', quoted)
+    await sendText(jid, link || out.text || "I couldn't get a public preview link.", quoted)
     return
   }
 
@@ -149,7 +149,7 @@ export async function deliver(jid, out, quoted, { linkOnly = false } = {}) {
   let textToSend = String(out.text || '')
   const svgPngItems = []
   try {
-    const blocks = extractSvgBlocks(textToSend)
+    const blocks = out.isolated ? [] : extractSvgBlocks(textToSend)
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i]
       try {
@@ -163,27 +163,22 @@ export async function deliver(jid, out, quoted, { linkOnly = false } = {}) {
     }
     // Clean up empty fenced blocks leftover and excessive blank lines
     textToSend = textToSend.replace(/\n{3,}/g, '\n\n').trim()
-    // If text was ONLY svg, leave a friendly caption instead of empty
-    if (!textToSend && svgPngItems.length) textToSend = 'Here is your rendered image:'
   } catch (err) {
     log('svg extraction failed:', err.message)
   }
 
-  const processedFiles = await svgFilesToPng(out.files)
+  const processedFiles = out.isolated ? out.files || [] : await svgFilesToPng(out.files)
 
-  if (!textToSend && out.images.length === 0 && processedFiles.length === 0 && svgPngItems.length === 0) {
-    await sendText(jid, 'Done.', quoted)
+  const images = out.images || []
+  if (!textToSend && images.length === 0 && processedFiles.length === 0 && svgPngItems.length === 0) {
+    await sendText(jid, "I didn't get a result back, so I can't confirm that completed.", quoted)
     return
   }
 
   if (textToSend) await sendText(jid, textToSend, quoted)
-  else if (svgPngItems.length || processedFiles.length || out.images.length) {
-    // still need to send something if text became empty but we have images - send caption
-    // textToSend already has fallback above; this is extra safety
-  }
 
   const items = [...svgPngItems]
-  for (const url of out.images) {
+  for (const url of images) {
     try {
       items.push(await materialise(url))
     } catch (err) {
