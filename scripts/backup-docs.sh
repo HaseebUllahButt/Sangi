@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DRIVE=/mnt/Drive
-SRC=/home/haseeb/whatsapp-agent/workspace
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DRIVE="${BACKUP_DRIVE:-/mnt/Drive}"
+SRC="${WORKSPACE_DIR:-$REPO_ROOT/workspace}"
 DEST="$DRIVE/whatsapp-docs/$(date +%F)"
 
 DRY=0
@@ -16,27 +17,27 @@ fi
 shopt -s nullglob
 files=("$SRC"/*)
 if [[ ${#files[@]} -eq 0 ]]; then
-  echo "[backup-docs] nothing to move"
+  echo "[backup-docs] nothing to copy"
   exit 0
 fi
 
 if [[ $DRY -eq 1 ]]; then
   for f in "${files[@]}"; do
-    echo "[dry-run] would move $f -> $DEST/$(basename "$f")"
+    echo "[dry-run] would copy $f -> $DEST/$(basename "$f")"
   done
   exit 0
 fi
 
 mkdir -p "$DEST"
-moved=0
+copied=0
 for f in "${files[@]}"; do
   name=$(basename "$f")
   if [[ -e "$DEST/$name" ]]; then
     echo "[backup-docs] skip (already there): $name"
     continue
   fi
-  mv "$f" "$DEST/$name"
-  echo "[backup-docs] moved $name"
-  moved=$((moved + 1))
+  cp -a "$f" "$DEST/$name"
+  echo "[backup-docs] copied $name"
+  copied=$((copied + 1))
 done
-echo "[backup-docs] done: $moved file(s) -> $DEST"
+echo "[backup-docs] done: $copied file(s) -> $DEST"
