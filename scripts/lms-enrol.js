@@ -63,10 +63,10 @@ if (!COURSE && !COURSE_ID) fail('missing --course or --course-id')
 
 fs.mkdirSync(SHOTS, { recursive: true })
 
-const browser = await chromium.launch({
+const browser = await chromium.launch({ ...(process.env.SANGI_ISOLATED === '1' ? { proxy: { server: 'http://127.0.0.1:3128' } } : {}),
   headless: true,
   // bundled headless shell lacks system libs on this box; use system chromium
-  executablePath: process.env.BROWSER_EXECUTABLE_PATH || '/snap/bin/chromium',
+  executablePath: process.env.BROWSER_EXECUTABLE_PATH || (process.env.SANGI_ISOLATED === '1' ? undefined : '/snap/bin/chromium'),
 })
 const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage()
 const shot = async (name) => {

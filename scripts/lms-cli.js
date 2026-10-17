@@ -103,9 +103,9 @@ if (ACTION === 'upload-lab' && !arg('file', null)) fail('missing --file <path>')
 if (ACTION === 'download-assignment' && !arg('assignment', null) && !arg('assignment-id', null)) fail('missing --assignment or --assignment-id')
 if ((ACTION === 'list-assignments' || ACTION === 'download-assignment' || ACTION === 'upload-lab') && !arg('course', null) && !arg('course-id', null) && !arg('query', null)) fail('missing --course or --course-id')
 
-const browser = await chromium.launch({
+const browser = await chromium.launch({ ...(process.env.SANGI_ISOLATED === '1' ? { proxy: { server: 'http://127.0.0.1:3128' } } : {}),
   headless: true,
-  executablePath: process.env.BROWSER_EXECUTABLE_PATH || '/snap/bin/chromium',
+  executablePath: process.env.BROWSER_EXECUTABLE_PATH || (process.env.SANGI_ISOLATED === '1' ? undefined : '/snap/bin/chromium'),
 })
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true })
 const page = await ctx.newPage()
