@@ -93,7 +93,7 @@ export function serverConfigFor(digits) {
 async function liveServers() {
   if (Date.now() - liveCache.at < 15_000) return liveCache.names
   try {
-    const res = await fetch(`${BRAIN_URL}/mcp`)
+    const res = await fetch(`${BRAIN_URL}/mcp`, { signal: AbortSignal.timeout(5000) })
     if (res.ok) {
       const data = await res.json()
       liveCache = { at: Date.now(), names: Object.keys(data || {}) }
