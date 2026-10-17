@@ -6,15 +6,19 @@
   "description": "Personal AI assistant over WhatsApp (Baileys + opencode serve)",
   "main": "src/index.js",
   "engines": {
-    "node": ">=20.6"
+    "node": "^22.21.0 || >=24.5.0"
   },
   "scripts": {
-    "start": "node --env-file=.env src/index.js",
-    "setup": "bash setup.sh",
+    "start": "node --env-file-if-exists=.env scripts/start.js",
+    "start:bot": "node --env-file-if-exists=.env src/index.js",
+    "setup": "bash scripts/setup.sh",
     "brain": "opencode serve --port 4096 --hostname 127.0.0.1",
+    "check": "npm run test:syntax && npm test",
     "test": "node --test test/*.test.js",
-    "test:access": "node test/access.test.js",
-    "test:syntax": "for f in $(git ls-files '*.js'); do node --check \"$f\"; done"
+    "test:access": "node --test test/access.test.js",
+    "test:syntax": "node scripts/check-syntax.js",
+    "sessions:compact": "node --env-file-if-exists=.env scripts/compact-all.js",
+    "backup": "bash scripts/backup-docs.sh"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
