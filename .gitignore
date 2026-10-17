@@ -23,3 +23,8 @@ __pycache__/
 # Misc
 *.log
 .DS_Store
+
+# Local tool caches and generated image jobs
+.opencode/node_modules/
+.opencode/cache/
+image_gen/
