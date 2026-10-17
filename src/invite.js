@@ -1,11 +1,10 @@
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { DIRS } from './config.js'
 import { readJson, writeJson } from './store.js'
 import { digitsOf } from './jid.js'
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-const INVITE_FILE = join(ROOT, 'creds', 'invites.json')
-const VERIFIED_FILE = join(ROOT, 'creds', 'verified.json')
+const INVITE_FILE = join(DIRS.creds, 'invites.json')
+const VERIFIED_FILE = join(DIRS.creds, 'verified.json')
 
 let invites = null
 let verified = null

@@ -1,10 +1,9 @@
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { DIRS } from './config.js'
 import { readJson, writeJson } from './store.js'
 import { digitsOf } from './jid.js'
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-const FILE = join(ROOT, 'creds', 'bot-alias.json')
+const FILE = join(DIRS.creds, 'bot-alias.json')
 
 let map = null // digits -> name
 
