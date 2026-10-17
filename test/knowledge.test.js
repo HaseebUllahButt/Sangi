@@ -14,8 +14,8 @@ await writeFile(join(CREDS, 'knowledge.json'), JSON.stringify({ entries: [
   { type: 'portal', key: 'DAA', value: '000000000', meta: {}, at: 1 },
 ] }))
 
-const knowledge = await import('../lib/knowledge.js')
-const contacts = await import('../lib/contacts.js')
+const knowledge = await import('../src/knowledge.js')
+const contacts = await import('../src/contacts.js')
 
 const ALICE = '923111111111'
 const BOB = '923222222222'

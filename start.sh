@@ -19,4 +19,4 @@ if ! curl -sf http://127.0.0.1:4096/global/health >/dev/null; then
 fi
 
 echo "Starting WhatsApp bot..."
-exec node --env-file=.env index.js
+exec node --env-file=.env src/index.js

@@ -1,17 +1,17 @@
-import { OWNER_NUMBERS, BRAIN_URL } from './lib/config.js'
-import { log } from './lib/log.js'
-import * as contacts from './lib/contacts.js'
-import * as groups from './lib/groups.js'
-import * as behavior from './lib/behavior.js'
-import * as outbox from './lib/outbox.js'
-import * as access from './lib/access.js'
-import { deliver } from './lib/deliver.js'
-import { start } from './lib/connection.js'
+import { OWNER_NUMBERS, BRAIN_URL } from './config.js'
+import { log } from './log.js'
+import * as contacts from './contacts.js'
+import * as groups from './groups.js'
+import * as behavior from './behavior.js'
+import * as outbox from './outbox.js'
+import * as access from './access.js'
+import { deliver } from './deliver.js'
+import { start } from './connection.js'
 import { setDeliver, setTargetResolver, setBurstGate, setPrivilegedOrigin } from './scheduler.js'
-import { digitsOf, sameNumber } from './lib/jid.js'
+import { digitsOf, sameNumber } from './jid.js'
 import { watch } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT } from './lib/config.js'
+import { ROOT } from './config.js'
 
 // Wiring only. Everything with behaviour of its own lives in lib/.
 
@@ -25,12 +25,12 @@ function resolveTarget(digits) {
   return wanted.length >= 8 ? `${wanted}@s.whatsapp.net` : null
 }
 
-import * as knowledge from './lib/knowledge.js'
-import * as dispatch from './lib/dispatch.js'
-import * as handler from './lib/handler.js'
-import * as invite from './lib/invite.js'
-import * as alias from './lib/alias.js'
-import * as portal from './lib/portal.js'
+import * as knowledge from './knowledge.js'
+import * as dispatch from './dispatch.js'
+import * as handler from './handler.js'
+import * as invite from './invite.js'
+import * as alias from './alias.js'
+import * as portal from './portal.js'
 
 async function main() {
   await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), dispatch.load(), invite.load(), alias.load().catch(()=>{})])
@@ -93,7 +93,7 @@ async function main() {
 
 // Auto-restart on code/config changes — protects context, doesn't disturb other sessions
 function setupAutoRestart() {
-  const watchPaths = ['AGENTS.md', 'brain.js', 'scheduler.js', 'index.js', 'opencode.json', 'lib']
+  const watchPaths = ['AGENTS.md', 'src/brain.js', 'src/scheduler.js', 'index.js', 'opencode.json', 'src']
   let timer = null
   let restarting = false
   const trigger = (path) => {
@@ -104,7 +104,7 @@ function setupAutoRestart() {
       log('auto-restart: change detected in', path, '— restarting gracefully (context preserved)')
       // Notify active chats that we're restarting — dispatch state and knowledge are persisted
       try {
-        const { socket } = await import('./lib/context.js')
+        const { socket } = await import('./context.js')
         const sock = socket()
         if (sock) {
           const { activity } = await import('./scheduler.js')
@@ -134,7 +134,7 @@ function setupAutoRestart() {
   }
   for (const p of watchPaths) {
     try {
-      watch(join(ROOT, p), { recursive: p === 'lib' }, (event, filename) => {
+      watch(join(ROOT, p), { recursive: p === 'src' }, (event, filename) => {
         if (filename && filename.endsWith('.tmp')) return
         trigger(filename || p)
       })

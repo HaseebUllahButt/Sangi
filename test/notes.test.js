@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 // notes.js reads the creds dir through config.js at import time.
 process.env.CREDS_DIR = await mkdtemp(join(tmpdir(), 'sangi-creds-'))
-const notes = await import('../lib/notes.js')
+const notes = await import('../src/notes.js')
 
 test('notes come back for the chat that recorded them', async () => {
   await notes.append('92300@s.whatsapp.net', 'portal job started for: "download lab 3"')

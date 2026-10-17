@@ -1,7 +1,7 @@
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readJson, writeJson } from './store.js'
-import { ask, textPart } from '../brain.js'
+import { ask, textPart } from './brain.js'
 import * as knowledge from './knowledge.js'
 import { log } from './log.js'
 

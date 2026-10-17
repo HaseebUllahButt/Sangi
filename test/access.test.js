@@ -10,10 +10,10 @@ import { join } from 'node:path'
 process.env.CREDS_DIR ||= mkdtempSync(join(tmpdir(), 'sangi-test-'))
 process.env.ALLOWED_NUMBERS ||= '923001234567,923001112233'
 
-const access = await import('./lib/access.js')
-const identity = await import('./lib/identity.js')
-const groups = await import('./lib/groups.js')
-const contacts = await import('./lib/contacts.js')
+const access = await import('../src/access.js')
+const identity = await import('../src/identity.js')
+const groups = await import('../src/groups.js')
+const contacts = await import('../src/contacts.js')
 
 // OWNER is the admin (first allowlist entry = default ADMIN_NUMBER).
 // OWNER2 is trusted: DM access, auto-verified — but no control powers.

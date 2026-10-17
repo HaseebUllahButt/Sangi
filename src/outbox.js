@@ -2,7 +2,7 @@ import { readFile, writeFile, mkdir, unlink, readdir, stat } from 'node:fs/promi
 import { join } from 'node:path'
 import { DIRS, LIMITS, TIMING } from './config.js'
 import { sendMsg, sendText } from './messaging.js'
-import { mimeFor } from '../mime.js'
+import { mimeFor } from './mime.js'
 import { log } from './log.js'
 
 // Media is written to a durable record before it is sent, so a file is never

@@ -16,7 +16,7 @@
 // - --shared marks a pure procedure reusable by anyone. NEVER mark entries
 //   containing credentials, keys, tokens or personal data as shared.
 
-import * as knowledge from '../lib/knowledge.js'
+import * as knowledge from '../src/knowledge.js'
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)

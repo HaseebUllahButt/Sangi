@@ -5,12 +5,12 @@ import * as behavior from './behavior.js'
 import * as reminders from './reminders.js'
 import * as invite from './invite.js'
 import * as access from './access.js'
-import { deleteSession } from '../brain.js'
+import { deleteSession } from './brain.js'
 import * as notes from './notes.js'
 import { sendText } from './messaging.js'
 import { parseCommand, isAdminCommand } from './command-spec.js'
-import { browserSessionManager } from '../src/browser/runtime.js'
-import { runBrowserPersistenceCheck } from '../src/browser/persistence-check.js'
+import { browserSessionManager } from './browser/runtime.js'
+import { runBrowserPersistenceCheck } from './browser/persistence-check.js'
 
 // One table of commands instead of a chain of if-blocks. Access is already
 // decided in access.js, so a handler here can assume the sender is permitted.
