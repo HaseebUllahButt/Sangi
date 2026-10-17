@@ -2,7 +2,7 @@
 // CREDS_DIR keeps it off the live creds folder — it activates/deactivates
 // groups as part of the run and would otherwise rewrite real state.
 //
-//   CREDS_DIR=/tmp/sangi-test ALLOWED_NUMBERS=923001234567,923001112233 node test-access.js
+//   CREDS_DIR=/tmp/sangi-test ALLOWED_NUMBERS=923001234567,923001112233 node --test test/access.test.js
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -127,6 +127,8 @@ for (let i = 0; i < 12; i++) {
   if (v.handle) owner2Count++
 }
 check('non-admin owner is rate limited like a guest', owner2Count, 4)
+check('a verified requester can stop work even after exhausting the group rate limit',
+  verdict({ jid: GROUP, participant: `${OWNER2}@lid`, senderPn: OWNER2, text: '!stop', addressed: true }).handle, true)
 
 // --- LID resolution -------------------------------------------------------
 contacts.remember('555888@lid', OWNER)

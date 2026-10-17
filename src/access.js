@@ -1,11 +1,11 @@
-import { OWNER_NUMBERS, ADMIN_NUMBERS, RATE } from './config.js'
+import { OWNER_NUMBERS, ADMIN_NUMBERS, RATE, DIRS } from './config.js'
 import { digitsOf, isBroadcast, isGroup, isPhoneJid, sameNumber, userPart } from './jid.js'
 import * as identity from './identity.js'
 import * as contacts from './contacts.js'
 import * as groups from './groups.js'
 import * as invite from './invite.js'
 import { RateLimiter } from './ratelimit.js'
-import { parseCommand, isAdminCommand, isKnownCommand } from './command-spec.js'
+import { parseCommand, isAdminCommand, isKnownCommand, controlIntent } from './command-spec.js'
 
 // The single place that decides whether a message gets answered.
 //
@@ -42,10 +42,9 @@ export function isVerified(value) {
 }
 
 import { readFileSync, writeFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 
-const FORCE_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'creds', 'force-unverified.json')
+const FORCE_FILE = join(DIRS.creds, 'force-unverified.json')
 let forceUnverified = new Set()
 try {
   const raw = readFileSync(FORCE_FILE, 'utf8')
@@ -115,10 +114,7 @@ export async function offboardNumber(number) {
     // Check wa-sessions for matching jids
     try {
       const { readFile } = await import('node:fs/promises')
-      const { join, dirname } = await import('node:path')
-      const { fileURLToPath } = await import('node:url')
-      const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-      const waRaw = await readFile(join(ROOT, 'creds', 'wa-sessions.json'), 'utf8')
+      const waRaw = await readFile(join(DIRS.creds, 'wa-sessions.json'), 'utf8')
       const map = JSON.parse(waRaw || '{}')
       for (const jid of Object.keys(map)) {
         // jid may be LID or phone jid; resolve via contacts or digitsOf
@@ -127,7 +123,7 @@ export async function offboardNumber(number) {
         else {
           // try via lid-map
           try {
-            const lidRaw = await readFile(join(ROOT, 'creds', 'lid-map.json'), 'utf8')
+            const lidRaw = await readFile(join(DIRS.creds, 'lid-map.json'), 'utf8')
             const lidMap = JSON.parse(lidRaw || '{}')
             const pn = lidMap[jid] || ''
             if (pn && sameNumber(digitsOf(pn), d)) jidsToStash.push(jid)
@@ -143,10 +139,7 @@ export async function offboardNumber(number) {
       const lid = contacts.lidFor(d)
       if (lid) {
         const { readFile: rf2 } = await import('node:fs/promises')
-        const { join: j2, dirname: d2 } = await import('node:path')
-        const { fileURLToPath: f2 } = await import('node:url')
-        const ROOT2 = d2(d2(f2(import.meta.url)))
-        const waRaw2 = await rf2(j2(ROOT2, 'creds', 'wa-sessions.json'), 'utf8').catch(()=> '{}')
+        const waRaw2 = await rf2(join(DIRS.creds, 'wa-sessions.json'), 'utf8').catch(()=> '{}')
         const map2 = JSON.parse(waRaw2 || '{}')
         if (map2[lid] && !jidsToStash.includes(lid)) jidsToStash.push(lid)
       }
@@ -255,6 +248,12 @@ function evaluateGroup(input, base) {
 
   if (command && !isKnownCommand(command.name)) {
     return decide(base, false, `unknown command !${command.name}`, { notifySender: true })
+  }
+
+  // Stopping your own work must remain possible after a message burst hits
+  // the normal rate limit. This control never starts a model request.
+  if (base.verified && controlIntent(input.text) === 'stop') {
+    return decide(base, true, 'requester stop')
   }
 
   // Admins are exempt; everyone else gets metered, per person and per group.
