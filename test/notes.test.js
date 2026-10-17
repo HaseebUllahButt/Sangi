@@ -24,3 +24,13 @@ test('clear drops the chat history', async () => {
   await notes.clear('92300@s.whatsapp.net')
   assert.equal(await notes.contextFor('92300@s.whatsapp.net'), '')
 })
+
+test('simultaneous worker completions preserve both notes', async () => {
+  await Promise.all([
+    notes.append('parallel-chat', 'LMS finished'),
+    notes.append('parallel-chat', 'Calendar finished'),
+  ])
+  const context = await notes.contextFor('parallel-chat')
+  assert.match(context, /LMS finished/)
+  assert.match(context, /Calendar finished/)
+})
