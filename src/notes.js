@@ -19,10 +19,10 @@ function safeKey(sessionId) {
 
 async function loadList(key) {
   if (cache.has(key)) return cache.get(key)
-  const list = await readJson(join(DIR, `${key}.json`), [])
-  const safe = Array.isArray(list) ? list : []
-  cache.set(key, safe)
-  return safe
+  // Share the first read too, otherwise simultaneous appends lose one list.
+  const loading = readJson(join(DIR, `${key}.json`), []).then(list => Array.isArray(list) ? list : [])
+  cache.set(key, loading)
+  return loading
 }
 
 export async function append(sessionId, text) {
