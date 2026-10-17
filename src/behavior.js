@@ -1,6 +1,6 @@
 import { FILES } from './config.js'
 import { readJson, writeJson } from './store.js'
-import { textPart } from '../brain.js'
+import { textPart } from './brain.js'
 
 // Standing preferences the user has stated in conversation, persisted so they
 // survive a restart.

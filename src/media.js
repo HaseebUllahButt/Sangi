@@ -3,7 +3,7 @@ import { writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DIRS, LIMITS } from './config.js'
 import { requireSocket } from './context.js'
-import { extForMimetype } from '../whisper.js'
+import { extForMimetype } from './whisper.js'
 import { log } from './log.js'
 
 const EXACT_EXTENSIONS = {

@@ -4,16 +4,16 @@
   "private": true,
   "type": "module",
   "description": "Personal AI assistant over WhatsApp (Baileys + opencode serve)",
-  "main": "index.js",
+  "main": "src/index.js",
   "engines": {
     "node": ">=20.6"
   },
   "scripts": {
-    "start": "node --env-file=.env index.js",
+    "start": "node --env-file=.env src/index.js",
     "setup": "bash setup.sh",
     "brain": "opencode serve --port 4096 --hostname 127.0.0.1",
-    "test": "node --test",
-    "test:access": "node test-access.js",
+    "test": "node --test test/*.test.js",
+    "test:access": "node test/access.test.js",
     "test:syntax": "for f in $(git ls-files '*.js'); do node --check \"$f\"; done"
   },
   "dependencies": {

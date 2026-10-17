@@ -16,7 +16,7 @@
 import { spawnSync, spawn } from 'node:child_process'
 import { writeFile, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import * as moodle from '../lib/moodle.js'
+import * as moodle from '../src/moodle.js'
 
 const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)

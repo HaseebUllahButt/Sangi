@@ -3,9 +3,9 @@ import { join, dirname, basename, isAbsolute, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import http from 'node:http'
 import https from 'node:https'
-import * as moodle from './lib/moodle.js'
+import * as moodle from './moodle.js'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = dirname(dirname(fileURLToPath(import.meta.url)))
 const BASE = process.env.OPENCODE_URL || 'http://127.0.0.1:4096'
 const SESSION_FILE = join(__dirname, 'creds', 'wa-sessions.json')
 const STASH_DIR = join(__dirname, 'creds', 'stashed-sessions')

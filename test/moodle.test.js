@@ -11,7 +11,7 @@ const CREDS = await mkdtemp(join(tmpdir(), 'sangi-moodle-'))
 process.env.CREDS_DIR = CREDS
 process.env.OPENCODE_URL = 'http://127.0.0.1:9'
 
-const moodle = await import('../lib/moodle.js')
+const moodle = await import('../src/moodle.js')
 
 const ALICE = '923111111111'
 const BOB = '923222222222'
@@ -79,7 +79,7 @@ test('registry-recorded tool lists are used for gating', async () => {
 })
 
 test('no moodle anywhere -> null (no tools field sent)', async () => {
-  const fresh = await import('../lib/moodle.js')
+  const fresh = await import('../src/moodle.js')
   // unregister both, then nothing to gate
   await fresh.unregister(ALICE)
   await fresh.unregister(BOB)

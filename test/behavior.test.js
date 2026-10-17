@@ -8,7 +8,7 @@ import { join } from 'node:path'
 // bot's standing preferences. Point it at a scratch dir before importing.
 process.env.CREDS_DIR = mkdtempSync(join(tmpdir(), 'sangi-test-'))
 
-const { maybeApply, forget, contextPart } = await import('../lib/behavior.js')
+const { maybeApply, forget, contextPart } = await import('../src/behavior.js')
 
 test('an ordinary request is not captured as a standing preference', async () => {
   await forget()

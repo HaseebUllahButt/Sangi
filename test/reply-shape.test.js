@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { answerParts } from '../brain.js'
+import { answerParts } from '../src/brain.js'
 
 const text = (t) => ({ type: 'text', text: t })
 const tool = () => ({ type: 'tool', tool: 'bash' })

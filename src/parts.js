@@ -1,5 +1,5 @@
-import { textPart, filePart, imagePart } from '../brain.js'
-import { transcribe } from '../whisper.js'
+import { textPart, filePart, imagePart } from './brain.js'
+import { transcribe } from './whisper.js'
 import { saveMedia, mimeOf, extractDocxText } from './media.js'
 import { presence } from './messaging.js'
 import * as identity from './identity.js'

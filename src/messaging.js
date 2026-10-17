@@ -1,6 +1,6 @@
 import { LIMITS } from './config.js'
 import { requireSocket, socket } from './context.js'
-import { record as recordSent } from '../sent.js'
+import { record as recordSent } from './sent.js'
 
 // Low-level sending. Everything that leaves the bot goes through sendMsg so
 // that outbound ids are recorded — that is how a reply-to-the-bot is later

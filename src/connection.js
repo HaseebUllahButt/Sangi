@@ -13,7 +13,7 @@ import * as contacts from './contacts.js'
 import * as outbox from './outbox.js'
 import { attach } from './handler.js'
 import { showQr, requestPairingCode } from './pairing.js'
-import { startScheduler } from '../scheduler.js'
+import { startScheduler } from './scheduler.js'
 
 let reconnectTimer = null
 let attempt = 0

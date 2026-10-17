@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
 const MAX_BYTES = 24 * 1024 * 1024
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const __dirname = dirname(dirname(fileURLToPath(import.meta.url)))
 
 async function getGroqKey() {
   if (process.env.GROQ_API_KEY?.trim()) return process.env.GROQ_API_KEY.trim()

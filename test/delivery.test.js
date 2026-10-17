@@ -8,7 +8,7 @@ import { join } from 'node:path'
 // before importing. The live workspace must not be touched by tests.
 const dir = await mkdtemp(join(tmpdir(), 'sangi-workspace-'))
 process.env.WORKSPACE_DIR = dir
-const { collectWorkspaceOutputs, findMentionedFiles } = await import('../brain.js')
+const { collectWorkspaceOutputs, findMentionedFiles } = await import('../src/brain.js')
 
 const fresh = () => Date.now() - 60_000
 

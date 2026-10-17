@@ -3,8 +3,8 @@ import { join, dirname, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ask, textPart } from './brain.js'
 import { mimeFor } from './mime.js'
-import * as contacts from './lib/contacts.js'
-import { failureLine } from './lib/failure.js'
+import * as contacts from './contacts.js'
+import { failureLine } from './failure.js'
 import { record as recordSent } from './sent.js'
 
 async function sendMsg(sock, jid, content, opts) {

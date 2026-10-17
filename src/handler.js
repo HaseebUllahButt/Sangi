@@ -12,9 +12,9 @@ import { dispatch as dispatchCommand } from './commands.js'
 import { build, firstTextOf, contextInfoOf } from './parts.js'
 import { sendText, presence, markRead } from './messaging.js'
 import { deliver, wantsLandingPageLink } from './deliver.js'
-import { ask, textPart } from '../brain.js'
-import { wasSent } from '../sent.js'
-import { noteUserMessage, noteReply } from '../scheduler.js'
+import { ask, textPart } from './brain.js'
+import { wasSent } from './sent.js'
+import { noteUserMessage, noteReply } from './scheduler.js'
 import { wantsScreenshot, screenshotAll } from './screenshot.js'
 import { queueMedia } from './outbox.js'
 import { failureLine } from './failure.js'
@@ -189,7 +189,7 @@ async function askWithFeedback(jid, parts, sessionId, { quiet = false, owner = '
 async function clearUnverifiedPrivateSession(jid, sessionId) {
   if (isGroup(jid)) return
   try {
-    const { clearUnverifiedSession } = await import('../brain.js')
+    const { clearUnverifiedSession } = await import('./brain.js')
     await clearUnverifiedSession(sessionId)
   } catch {}
 }
@@ -263,10 +263,10 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
         // Remove force-unverified if present so next evaluation is verified/owner
         try { const { removeForceUnverified } = await import('./access.js'); removeForceUnverified(verdict.number) } catch {}
         // Restore previous context if they were offboarded before
-        try { const { restoreStashedSession } = await import('../brain.js'); await restoreStashedSession(sessionId, verdict.number) } catch {}
+        try { const { restoreStashedSession } = await import('./brain.js'); await restoreStashedSession(sessionId, verdict.number) } catch {}
         // Also try to restore for the phone-jid variant if LID differs (cover both)
         try {
-          const { restoreStashedSession: rs2 } = await import('../brain.js')
+          const { restoreStashedSession: rs2 } = await import('./brain.js')
           const phoneJid = verdict.number ? `${verdict.number}@s.whatsapp.net` : null
           if (phoneJid && phoneJid !== replyJid) await rs2(phoneJid, verdict.number).catch(()=>{})
         } catch {}

@@ -110,7 +110,7 @@ export async function offboardNumber(number) {
   addForceUnverified(d)
   // Stash any active sessions for jids that map to this number
   try {
-    const { stashSession } = await import('../brain.js')
+    const { stashSession } = await import('./brain.js')
     const jidsToStash = []
     // Check wa-sessions for matching jids
     try {

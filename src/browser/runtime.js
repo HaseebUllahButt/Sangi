@@ -1,5 +1,5 @@
 import { chromium } from 'playwright'
-import { ROOT } from '../../lib/config.js'
+import { ROOT } from '../config.js'
 import { browserConfig } from './config.js'
 import { BrowserStateVault } from './state-vault.js'
 import { BrowserSessionManager } from './session-manager.js'

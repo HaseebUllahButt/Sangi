@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { sessionKey } from '../lib/session-key.js'
+import { sessionKey } from '../src/session-key.js'
 
 test('group jids are unchanged', () => {
   assert.equal(sessionKey('120363111111111@g.us'), '120363111111111@g.us')
