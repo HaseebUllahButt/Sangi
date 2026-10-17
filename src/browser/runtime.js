@@ -17,6 +17,7 @@ export function browserSessionManager() {
     vault,
     browserType,
     executablePath: config.executablePath,
+    ...(process.env.SANGI_ISOLATED === '1' ? { launchOptions: { proxy: { server: 'http://127.0.0.1:3128' } } } : {}),
   })
   return manager
 }
