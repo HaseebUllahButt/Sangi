@@ -14,6 +14,7 @@ import * as outbox from './outbox.js'
 import { attach } from './handler.js'
 import { showQr, requestPairingCode } from './pairing.js'
 import { startScheduler } from './scheduler.js'
+import { work } from './work.js'
 
 let reconnectTimer = null
 let attempt = 0
@@ -104,6 +105,7 @@ export async function start() {
       attempt = 0
       log('Connected to WhatsApp as', sock.user?.id, '| known self jids:', identity.allJids().join(', '))
       outbox.flush().catch((err) => log('outbox flush error:', err.message))
+      work.flushNotices().catch((err) => log('background notice failed:', err.message))
     }
 
     if (connection === 'close') {

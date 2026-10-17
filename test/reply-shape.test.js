@@ -22,12 +22,12 @@ test('narration between several tool calls is dropped too', () => {
   assert.deepEqual(answerParts(parts).filter((p) => p.type === 'text').map((p) => p.text), ['sent.'])
 })
 
-test('a turn that ends on a tool call still says something', () => {
+test('a turn ending on a tool never passes off narration as a result', () => {
   const parts = [text('queued it.'), tool()]
-  assert.deepEqual(answerParts(parts), parts)
+  assert.deepEqual(answerParts(parts), [])
 })
 
 test('trailing whitespace-only text is not treated as an answer', () => {
   const parts = [text('working on it.'), tool(), text('   ')]
-  assert.deepEqual(answerParts(parts), parts)
+  assert.deepEqual(answerParts(parts), [text('   ')])
 })

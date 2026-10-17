@@ -1,7 +1,12 @@
-import { mkdir, readdir, readFile, unlink, stat, writeFile } from 'node:fs/promises'
-import { join, dirname, basename } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { ask, textPart } from './brain.js'
+import { mkdir, readdir, readFile, unlink, stat, writeFile, open, readlink } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { join, basename, dirname } from 'node:path'
+import { textPart } from './brain.js'
+import { work } from './work.js'
+import { ensureTenant, knownTenants, inside } from './isolation/tenants.js'
+import * as access from './access.js'
+import { userPart } from './jid.js'
+import { LIMITS, DIRS } from './config.js'
 import { mimeFor } from './mime.js'
 import * as contacts from './contacts.js'
 import { failureLine } from './failure.js'
@@ -17,14 +22,13 @@ async function sendMsg(sock, jid, content, opts) {
   return res
 }
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const QUEUE_DIR = join(__dirname, 'task-queue')
+const QUEUE_DIR = DIRS.taskQueue
 // Who queued each task file. The activity map only remembers chats seen since
 // boot, so a job scheduled for tomorrow would lose its requester across the
 // restart in between, and a rejection would have nowhere to be reported. The
 // origin is stamped on first sight, while the chat that wrote the file is still
 // the most recently active one.
-const ORIGIN_FILE = join(__dirname, 'creds', 'task-origins.json')
+const ORIGIN_FILE = join(DIRS.creds, 'task-origins.json')
 let origins = null
 export const activity = new Map()
 
@@ -89,8 +93,6 @@ export function setPrivilegedOrigin(fn) {
 export function noteUserMessage(jid) {
   activity.set(jid, Date.now())
 }
-
-export function noteReply() {}
 
 let schedulerTimer = null
 
@@ -261,28 +263,35 @@ async function resolveTarget(task, fp) {
     const digits = String(task.target).replace(/[^0-9]/g, '')
     const lid = targetResolver(digits)
     if (lid) return lid
+    return null
   }
   return nearestActiveChat(fp)
 }
 
-async function execute(sock, jid, task) {
+async function execute(sock, jid, task, source = {}) {
+  if ((task.action === 'brain' || task.file) && !source.owner) {
+    throw new Error('This older task needs to be re-created in your private workspace before it can run')
+  }
+  if (task.file && source.owner) {
+    const { hostPath, exportFile } = await import('./isolation/tenants.js')
+    const tenant = await ensureTenant(source.owner, source.scope)
+    const path = await hostPath(tenant, task.file)
+    task = { ...task, file: (await exportFile(tenant, { path, name: basename(path) })).path }
+  }
   if (task.action === 'brain') {
-    let out
-    try {
-      // Owner for per-user tool gating: the task's target digits when set,
-      // else resolve the chat's number — a LID jid alone can't name a user.
-      out = await ask(jid, [textPart(task.text || '(your scheduled task)')], false, null, task.target || contacts.pnFor(jid) || '')
-    } catch (err) {
-      log('brain task failed:', err.message)
-      out = { text: failureLine(err), images: [], files: [] }
-    }
-    if (deliverFn) await deliverFn(jid, out)
-    else await sendMsg(sock, jid, { text: out.text || 'Done.' }, {})
-    noteReply(jid)
+    const owner = source.owner || contacts.pnFor(source.origin || '') || userPart(source.origin || '')
+    if (!/^\d{6,20}$/.test(owner) || !access.isVerified(owner) || access.isForceUnverified(owner)) throw new Error('Scheduled work has no active verified requester')
+    const scope = source.scope || source.origin || jid
+    const backend = await ensureTenant(owner, scope)
+    const role = access.isAdmin(owner) ? 'admin' : access.isOwner(owner) ? 'owner' : 'verified'
+    await work.start({ owner, scope, tenant: backend.id, kind: 'other', request: {
+      backend, jid, prompt: task.text || '(your scheduled task)',
+      parts: [textPart(`[Access role: ${role} | number: ${owner}]`), textPart(`[Scheduled work requested in ${scope}. Do not infer additional authority or use other users' data.]`), textPart(task.text || '(your scheduled task)')],
+    } })
   } else if (task.file) {
     try {
       const st = await stat(task.file)
-      if (st.size > 60 * 1024 * 1024) throw new Error('file too large')
+      if (st.size > LIMITS.maxFile) throw new Error('file too large')
       const buf = await readFile(task.file)
       const fileName = basename(task.file)
       const mt = mimeFor(fileName)
@@ -308,9 +317,8 @@ async function execute(sock, jid, task) {
       log('file sent:', fileName)
     } catch (err) {
       log('file send failed:', err.message)
-      await sendMsg(sock, jid, { text: `(Could not send ${task.file}: ${err.message})` }, {})
+      await sendMsg(sock, jid, { text: `The scheduled attachment could not be sent.` }, {})
     }
-    noteReply(jid)
   } else {
     const messages = burstMessages(task)
     if (messages.length > 1) {
@@ -326,7 +334,6 @@ async function execute(sock, jid, task) {
     } else {
       await sendMsg(sock, jid, { text: messages[0] }, {})
     }
-    noteReply(jid)
   }
 }
 
@@ -346,9 +353,16 @@ async function reportFailure(sock, origin, err) {
 }
 
 async function runDueTasks(sock) {
+  await runQueue(sock, QUEUE_DIR)
+  for (const tenant of await knownTenants()) {
+    await runQueue(sock, join(tenant.root, 'task-queue'), tenant)
+  }
+}
+
+async function runQueue(sock, queueDir, tenant = null) {
   let files
   try {
-    files = await readdir(QUEUE_DIR)
+    files = await readdir(queueDir)
   } catch (err) {
     log('queue read failed:', err.message)
     return
@@ -356,19 +370,28 @@ async function runDueTasks(sock) {
   const now = Date.now()
   for (const f of files) {
     if (!f.startsWith('task-') || !f.endsWith('.json')) continue
-    const fp = join(QUEUE_DIR, f)
+    const fp = join(queueDir, f)
     if (inFlight.has(fp)) continue
     let origin = null
     try {
       // Stamped on every sweep, including sweeps where the task is not yet due,
       // so a job scheduled for tomorrow still knows who asked for it.
-      origin = await stampOrigin(f, fp)
-      const task = JSON.parse(await readFile(fp, 'utf8'))
+      origin = tenant?.chatId || await stampOrigin(f, fp)
+      let text
+      if (tenant) {
+        const input = await open(fp, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        try {
+          if (!inside(queueDir, await readlink(`/proc/self/fd/${input.fd}`)) || !(await input.stat()).isFile() || (await input.stat()).size > 64_000) throw new Error('Invalid private task file')
+          text = await input.readFile('utf8')
+        } finally { await input.close() }
+      } else text = await readFile(fp, 'utf8')
+      const task = JSON.parse(text)
+      if (tenant && (!access.isVerified(tenant.owner) || access.isForceUnverified(tenant.owner))) throw new Error('The task requester no longer has active access')
       const at = await dueAt(task, fp)
       if (at === null) throw new Error('bad "at": ' + task.at)
       if (at > now + 5000) continue
       if (!origin) origin = await resolveOrigin(f, fp)
-      const jid = await resolveTarget(task, fp)
+      const jid = (task.target || task.targetJid) ? await resolveTarget(task, fp) : tenant?.chatId || await resolveTarget(task, fp)
       if (!jid) throw new Error('cannot resolve target chat')
       // A task may only aim at a chat the bot already trusts: the requester's
       // own chat, an active group, or a known contact. This stops a guest's
@@ -381,7 +404,7 @@ async function runDueTasks(sock) {
       }
       inFlight.add(fp)
       try {
-        await execute(sock, jid, task)
+        await execute(sock, jid, task, { owner: tenant?.owner, scope: tenant?.chatId, origin })
         log('ran task', task.id || f, '->', jid, task.action)
         if (task.dailyAt) {
           task.at = new Date(nextDailyAt(task.dailyAt, task.timezone || 'America/Los_Angeles')).toISOString()
@@ -389,7 +412,7 @@ async function runDueTasks(sock) {
           log('rescheduled task', task.id || f, 'for', task.at)
         } else {
           await unlink(fp).catch(() => {})
-          await forgetOrigin(f)
+          if (!tenant) await forgetOrigin(f)
         }
       } finally {
         inFlight.delete(fp)
@@ -399,9 +422,9 @@ async function runDueTasks(sock) {
       // The chat that queued this was told the job was set. Staying quiet here
       // is what turned a rejected task into a silent no-op the user only found
       // out about when the message never arrived.
-      await reportFailure(sock, origin || (await resolveOrigin(f, fp)), err)
+      await reportFailure(sock, origin || (!tenant && await resolveOrigin(f, fp)), err)
       await unlink(fp).catch(() => {})
-      await forgetOrigin(f)
+      if (!tenant) await forgetOrigin(f)
     }
   }
 }

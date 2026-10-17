@@ -12,13 +12,16 @@ import { dispatch as dispatchCommand } from './commands.js'
 import { build, firstTextOf, contextInfoOf } from './parts.js'
 import { sendText, presence, markRead } from './messaging.js'
 import { deliver, wantsLandingPageLink } from './deliver.js'
-import { ask, textPart } from './brain.js'
+import { ask, abortTurn, textPart } from './brain.js'
+import { conversationTurn } from './conversation.js'
+import { createInbox } from './inbox.js'
+import { controlIntent } from './command-spec.js'
 import { wasSent } from './sent.js'
-import { noteUserMessage, noteReply } from './scheduler.js'
-import { wantsScreenshot, screenshotAll } from './screenshot.js'
-import { queueMedia } from './outbox.js'
+import { noteUserMessage } from './scheduler.js'
+import { ensureTenant, readPrivateJson } from './isolation/tenants.js'
+import { bindBackground } from './isolation/broker.js'
+import { work } from './work.js'
 import { failureLine } from './failure.js'
-import * as dispatchMgr from './dispatch.js'
 import * as knowledge from './knowledge.js'
 import * as notes from './notes.js'
 import * as alias from './alias.js'
@@ -65,22 +68,20 @@ function extractBotName(text) {
   return null
 }
 
+let tenantProvider = ensureTenant
+let jobs = work
 const seen = new Set()
-const queues = new Map()
+const inbox = createInbox({
+  run: (batch, turn) => respond(batch.at(-1).m, batch.at(-1).verdict, batch, turn.signal),
+  cancel: abortTurn,
+  report: error => log('inbox failed:', error?.stack || error?.message),
+})
 
 // Skip reasons that fire constantly and mean nothing is wrong.
 const QUIET_SKIP = new Set([
   'own message', 'own device', 'broadcast or status',
   'group not activated', 'not addressed',
 ])
-
-// One promise chain per chat, so two messages from the same person cannot
-// interleave their replies.
-function enqueue(chatId, fn) {
-  const previous = queues.get(chatId) || Promise.resolve()
-  const next = previous.then(fn).catch((err) => log('queue error for', chatId, ':', err?.stack || err?.message))
-  queues.set(chatId, next.catch(() => {}))
-}
 
 function markSeen(id) {
   if (!id) return false
@@ -112,7 +113,8 @@ async function logIncoming(m) {
       jid: m.key.remoteJid,
       id: m.key.id,
       type: getContentType(m.message),
-      message: m.message,
+      // Keep message content and credentials out of diagnostic files.
+      participant: m.key.participant || null,
     }
     await writeFile(FILES.lastMessage, JSON.stringify(entry, null, 2))
     await appendFile(FILES.incomingLog, `${JSON.stringify(entry)}\n`)
@@ -121,68 +123,12 @@ async function logIncoming(m) {
   }
 }
 
-// The typing indicator already says "alive", so these exist only for jobs long
-// enough that the indicator stops being reassuring. Six of them at two-minute
-// spacing turned one answer into seven messages.
-const HEARTBEATS = ['Still on it.', 'Still going.']
-const HEARTBEAT_MS = 180_000
-
-// A one-line-per-job record of what a background dispatch actually did, kept in
-// the chat's notes so the next turn can answer "did you send it?" without
-// guessing. Files are named because that is what the user asks about.
-function dispatchSummary(dispatched) {
-  if (!dispatched || !dispatched.length) return 'Background job finished with nothing to report.'
-  return dispatched.map((d) => {
-    if (d.error) return `${d.type} job failed: ${String(d.error).slice(0, 200)}`
-    const out = d.out || {}
-    const body = String(out.text || '').replace(/\s+/g, ' ').trim().slice(0, 300)
-    const files = (out.files || []).map((f) => f.name).filter(Boolean)
-    const images = (out.images || []).length
-    const bits = [body || `${d.type} job finished`]
-    if (files.length) bits.push(`files: ${files.join(', ')}`)
-    if (images) bits.push(`${images} image(s)`)
-    return bits.join(' | ')
-  }).join('\n')
-}
-
-// A dispatched job lands here when the sub-agent finishes — possibly minutes
-// after the ack went out. Merge results and post them to the chat.
-async function deliverDispatch(jid, dispatched) {
-  if (!dispatched || !dispatched.length) return
-  const good = dispatched.filter((d) => d.out && (d.out.text || (d.out.files || []).length || (d.out.images || []).length))
-  if (!good.length) {
-    const err = dispatched.find((d) => d.error)
-    await sendText(jid, err ? `Job failed: ${err.error}` : 'Job came back with nothing.').catch(() => {})
-    return
-  }
-  let mergedText = ''
-  const mergedFiles = []
-  const mergedImages = []
-  const multi = dispatched.length > 1
-  for (const d of dispatched) {
-    if (d.error) {
-      mergedText += `\n[${d.type} error: ${d.error}]`
-    } else if (d.out) {
-      if (d.out.text) mergedText += (multi ? `\n\n*${d.type}:*\n` : '\n\n') + d.out.text
-      if (d.out.files) mergedFiles.push(...d.out.files)
-      if (d.out.images) mergedImages.push(...d.out.images)
-    }
-  }
-  await deliver(jid, { text: mergedText.trim() || 'Done.', files: mergedFiles, images: mergedImages })
-}
-
-async function askWithFeedback(jid, parts, sessionId, { quiet = false, owner = '' } = {}) {
+async function askWithFeedback(jid, parts, sessionId, owner, signal, options) {
   const typing = setInterval(() => { presence(jid, 'composing') }, 10_000)
-  let beat = 0
-  const beats = quiet ? null : setInterval(() => {
-    beat += 1
-    if (beat <= HEARTBEATS.length) sendText(jid, HEARTBEATS[beat - 1]).catch(() => {})
-  }, HEARTBEAT_MS)
   try {
-    return await ask(sessionId, parts, false, null, owner)
+    return await conversationTurn(ask, sessionId, parts, owner, { signal, ...options })
   } finally {
     clearInterval(typing)
-    if (beats) clearInterval(beats)
   }
 }
 
@@ -194,31 +140,19 @@ async function clearUnverifiedPrivateSession(jid, sessionId) {
   } catch {}
 }
 
-// The auto-restart watcher waits on this before exiting, so a turn that edits
-// watched files does not kill its own reply.
-let inFlightReplies = 0
-export function activeReplies() {
-  return inFlightReplies
-}
-
-async function respond(m, verdict) {
+async function respond(m, verdict, batch, signal) {
   const jid = m.key.remoteJid
   const senderPn = verdict.number
   const replyJid = jid
   const replyQuoted = m
   const sessionId = sessionKey(jid, senderPn)
 
-  await markRead(m.key)
+  for (const entry of batch) await markRead(entry.m.key)
   await presence(replyJid, 'composing')
-  inFlightReplies += 1
-  try {
-    await respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, sessionId })
-  } finally {
-    inFlightReplies -= 1
-  }
+  await respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, sessionId, batch, signal })
 }
 
-async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, sessionId }) {
+async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, sessionId, batch, signal }) {
 
   // Unverified — onboarding only, no LLM abuse, code unlocks.
   // New users cannot run any commands (!reset etc) — they only see onboarding + naming.
@@ -238,7 +172,6 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
       if (parsed) {
         const invite = await import('./invite.js')
         await sendText(replyJid, invite.onboardingText(currentName) + `\n\n_Commands like !${parsed.name} are owner-only. Send your invite code first._`, replyQuoted)
-        noteReply(replyJid)
         // Ensure no session lingers for unverified
         await clearUnverifiedPrivateSession(replyJid, sessionId)
         return
@@ -252,7 +185,6 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
       } catch {
         await sendText(replyJid, `Send your invite code in a direct message to me to get verified.`, replyQuoted)
       }
-      noteReply(replyJid)
       await clearUnverifiedPrivateSession(replyJid, sessionId)
       return
     }
@@ -272,12 +204,10 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
         } catch {}
         const wasAlready = res.already ? ' (restored your previous session)' : ''
         await sendText(replyJid, `*Verified!* You now have your private session as *${currentName}*${wasAlready}.\n\nYou can call me anything. Tell me what you want to call me.\n\nI can:\n- chat with text, images, voice, files\n- set reminders and manage calendar\n- browse the web, run code, build sites/apps, I can use a computer\n- and more, just ask`, replyQuoted)
-        noteReply(replyJid)
         return
       }
       if (/^[A-Z0-9-]{6,20}$/i.test(raw) && raw.length > 5) {
         await sendText(replyJid, `That code didn't work. Ask the owner for a fresh invite and send just the code.`, replyQuoted)
-        noteReply(replyJid)
         await clearUnverifiedPrivateSession(replyJid, sessionId)
         return
       }
@@ -289,7 +219,6 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
     } catch {
       await sendText(replyJid, `*Hi, I'm ${currentName}.* Send an invite code to unlock full access. Ask the owner for it.`, replyQuoted)
     }
-    noteReply(replyJid)
     await clearUnverifiedPrivateSession(replyJid, sessionId)
     return
   }
@@ -306,66 +235,25 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
       await sendText(replyJid, `*Hi, I'm ${currentName2}.* Send your invite code to get verified.`, replyQuoted)
     }
     await clearUnverifiedPrivateSession(replyJid, sessionId)
-    noteReply(replyJid)
     return
   }
 
+  let releaseReply
   try {
-    const parts = await build(m)
+    if (signal.aborted) return
+    const built = await Promise.all(batch.map(entry => build(entry.m)))
+    if (signal.aborted) return
+    const parts = built.every(Boolean) ? built.flatMap((parts, index) => [
+      ...(batch.length > 1 ? [textPart(`[Message ${index + 1} of ${batch.length}, same sender and request context]`)] : []), ...parts,
+    ]) : null
     if (!parts) {
       await sendText(replyJid, 'I can handle text, images, voice notes and files.', replyQuoted)
       return
     }
 
-    const text = parts.find((part) => part.type === 'text')?.text || ''
+    const text = batch.length > 1 ? batch.map(entry => firstTextOf(entry.m)).filter(Boolean).join('\n') : parts.find((part) => part.type === 'text')?.text || ''
     const isUserText = text && !text.startsWith('[')
     const linkOnly = isUserText && wantsLandingPageLink(text)
-
-    // Dispatch model — a job runs on its own sub-agent in the background so the
-    // chat isn't held hostage while it works. Ack now, deliver when it lands.
-    if (isUserText) {
-      const tasks = dispatchMgr.detectTasks(text)
-      if (tasks.length) {
-        const label = tasks.map((t) => t.type).join(', ')
-        await sendText(replyJid, `${label} job running. I'll ping you when it lands.`, replyQuoted)
-        // Record the job in the chat's notes. The sub-agent runs elsewhere, so
-        // without this the main session answers follow-ups from amnesia.
-        await notes.append(sessionId, `${label} job started in the background for: "${String(text).slice(0, 120)}"`).catch(() => {})
-        dispatchMgr.dispatchAll(sessionId, text, senderPn, parts, verdict.role)
-          .then(async (res) => {
-            try {
-              await deliverDispatch(replyJid, res)
-            } catch (err) {
-              log('dispatch deliver failed:', err?.stack || err?.message)
-            }
-            // Recorded after the send attempt so the note reflects reality.
-            await notes.append(sessionId, dispatchSummary(res)).catch(() => {})
-          })
-          .catch(async (err) => {
-            log('dispatch failed:', err?.stack || err?.message)
-            await notes.append(sessionId, `${label} job failed: ${String(err?.message || err).slice(0, 200)}`).catch(() => {})
-            await sendText(replyJid, failureLine(err)).catch(() => {})
-          })
-        noteReply(replyJid)
-        return
-      }
-    }
-    // Render URLs as images when requested (private LAN URLs like 192.0.2.10:8787 are always rendered)
-    if (isUserText && wantsScreenshot(text)) {
-      try {
-        await presence(replyJid, 'composing')
-        const shots = await screenshotAll(text)
-        if (shots.length) {
-          for (const s of shots) {
-            await queueMedia(replyJid, s.path, s.name)
-          }
-          noteReply(replyJid)
-          return
-        }
-      } catch (e) {
-        log('screenshot flow failed:', e.message)
-      }
-    }
 
     if (isUserText) {
       // Allow any verified/owner to rename the bot via natural language
@@ -376,28 +264,30 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
           const saved = await alias.setName(senderPn || replyJid, maybeName)
           if (saved) {
             await sendText(replyJid, `Got it, I'll go by *${saved}* for you from now on.`, replyQuoted)
-            noteReply(replyJid)
             return
           }
         } catch {}
       }
-      if (await dispatchCommand({ jid: replyJid, sessionId, text: text.trim(), quoted: replyQuoted, role: verdict.role, number: senderPn })) {
-        noteReply(replyJid)
+      if (await dispatchCommand({ jid: replyJid, sessionId, text: text.trim(), quoted: replyQuoted, role: verdict.role, number: senderPn, getBackend: () => tenantProvider(senderPn, sessionId) })) {
         return
       }
-      // Preference changes are admin-only: a guest in a group should not be
-      // able to rewrite how the bot behaves for everyone. Capturing one no
-      // longer ends the turn — a message can state a preference and ask for
-      // something in the same breath, and answering "Got it, noted" to that
-      // left the actual request undone.
-      if (verdict.role === 'admin') {
-        await behavior.maybeApply(text).catch(() => null)
+      if (!isGroup(jid) && /^(?:forget|clear|reset) my (?:reply )?preferences[.!]?$/i.test(text.trim())) {
+        await behavior.forget(sessionId)
+        if (!signal.aborted) await sendText(replyJid, 'Cleared your reply preferences.', replyQuoted)
+        return
+      }
+      // Private style preferences stay with their requester. A group-wide
+      // preference still requires its admin.
+      if (!isGroup(jid) || verdict.role === 'admin') {
+        await behavior.maybeApply(text, sessionId).catch(() => null)
       }
     }
 
     // Saved knowledge is per-user: only entries this sender owns are injected,
     // so one user's keys, recipes and state never reach another user's context.
-    const knowText = await knowledge.contextFor({ number: senderPn, jid: replyJid })
+    const backend = await tenantProvider(senderPn, sessionId)
+    if (signal.aborted) return
+    const knowText = await knowledge.contextFor({ number: senderPn, jid: replyJid, privateDirectory: backend?.creds })
     const knowPart = knowText ? textPart(isGroup(replyJid)
       ? `[Saved knowledge — this group and explicitly shared global entries only]\n${knowText}`
       : `[Saved knowledge — yours only, owner ${senderPn || replyJid}]\n${knowText}`) : null
@@ -410,7 +300,9 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
       : `[Conversation scope: direct chat ${sessionId}. This chat has its own isolated history; do not use or mention any other chat's history.]`)
     // Per-user Portal: tell the brain which portal-<digits>_* prefix is theirs.
     // Other users' portal tools are disabled for this turn in brain.ask anyway.
-    const mEntry = await portal.entryFor(senderPn)
+    const mEntry = isGroup(jid) ? null : backend?.isolated
+      ? (await readPrivateJson(backend.creds, 'portal-users.json', {}))[senderPn]
+      : await portal.entryFor(senderPn)
     const portalPart = mEntry ? textPart(`[Portal server: ${mEntry.server} — this user's PORTAL tools are ${mEntry.server}_*]`) : null
     let botName = 'Sangi'
     try { await alias.load().catch(()=>{}); botName = alias.getName(senderPn || replyJid) || 'Sangi' } catch {}
@@ -419,17 +311,29 @@ async function respondInner(m, verdict, { jid, senderPn, replyJid, replyQuoted, 
     // them are not part of this session, so this is the only memory of them.
     const notesText = await notes.contextFor(sessionId).catch(() => '')
     const notesPart = notesText
-      ? textPart(`[Background jobs already run for this chat — this is what actually happened. Trust it over your own assumptions and never claim something was sent that is not listed here.]\n${notesText}`)
+      ? textPart(`[Background job state for this chat, including pending jobs and delivery outcomes. Trust it over your own assumptions and never claim something was sent that is not listed here.]\n${notesText}`)
       : null
-    const contextParts = [behavior.contextPart(), rolePart, scopePart, aliasPart, knowPart, notesPart, portalPart].filter(Boolean)
-    const askParts = [...contextParts, ...parts]
-    const out = await askWithFeedback(replyJid, askParts, sessionId, { quiet: linkOnly, owner: senderPn })
-    await deliver(replyJid, out, replyQuoted, { linkOnly })
-    noteReply(replyJid)
+    const contextParts = [behavior.contextPart(sessionId), rolePart, scopePart, aliasPart, knowPart, notesPart, portalPart].filter(Boolean)
+    const jobState = await jobs.list(senderPn, sessionId)
+    const askParts = [...contextParts, ...(jobState.length ? [textPart(`[Your background tasks in this conversation. These are execution/delivery states, not permission to repeat work:\n${JSON.stringify(jobState)}]`)] : []), ...parts]
+    let boundSid
+    const acknowledged = new Promise(resolve => { releaseReply = resolve })
+    try {
+      const out = await askWithFeedback(replyJid, askParts, sessionId, senderPn, signal, { backend,
+        onSession: backend?.isolated || backend?.dispatch ? async sid => {
+          boundSid = sid
+          await bindBackground(backend, sid, { scope: sessionId, jid: replyJid, quoted: replyQuoted,
+            role: verdict.role, parts: [...contextParts, ...parts], signal, acknowledged }, jobs)
+        } : undefined,
+      })
+      if (!signal.aborted) await deliver(replyJid, out, replyQuoted, { linkOnly })
+    } finally { if (boundSid) backend.bindings.delete(boundSid) }
   } catch (err) {
+    if (signal.aborted || err?.kind === 'cancelled') return
     log('message failed:', err?.stack || err?.message)
     await sendText(replyJid, failureLine(err), replyQuoted).catch(() => {})
   } finally {
+    releaseReply?.()
     await presence(replyJid, 'available')
   }
 }
@@ -449,7 +353,9 @@ async function notify(m, verdict) {
 // burst of replies to ancient history, so only fresh ones get through.
 const OFFLINE_MSG_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
-export function attach(sock) {
+export function attach(sock, options = {}) {
+  tenantProvider = options.tenantProvider || ensureTenant
+  jobs = options.jobs || work
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify' && type !== 'append') return
     for (const m of messages) {
@@ -495,9 +401,42 @@ export function attach(sock) {
 
         noteUserMessage(jid)
         const text = firstTextOf(m)
-        log(`message from ${jid} [${verdict.role}${verdict.number ? ' ' + verdict.number : ''}] → ${text.slice(0, 120)}`)
+        log(`message from ${jid} [${verdict.role}]`)
         logIncoming(m)
-        enqueue(jid, () => respond(m, verdict))
+        const key = sessionKey(jid, verdict.number)
+        const owner = verdict.number || m.key.participant || jid
+        const intent = verdict.role !== 'guest_unverified' ? controlIntent(text, Boolean(inbox.status(key, owner)) || (await jobs.list(owner, key)).some(job => ['queued', 'running'].includes(job.state))) : null
+        if (intent === 'stop') {
+          await markRead(m.key)
+          try {
+            const stopped = await inbox.stop(key, owner)
+            const cancelledJobs = await jobs.cancel(owner, key)
+            await sendText(jid, (stopped.running || cancelledJobs) ? "Stopped this turn. Actions already in flight may still finish."
+              : stopped.queued ? 'Cancelled your waiting messages.' : "Nothing is running for you here.", m)
+          } catch {
+            await sendText(jid, "I couldn't confirm the task stopped. Actions already in flight may still finish.", m)
+          }
+          continue
+        }
+        if (intent === 'status') {
+          const status = inbox.status(key, owner)
+          const background = (await jobs.list(owner, key)).filter(job => ['queued', 'running', 'cancelling'].includes(job.state))
+          if (background.length) {
+            await markRead(m.key)
+            await sendText(jid, background.map(job => `${job.kind} task ${job.id.slice(0, 8)}: ${job.state}`).join('\n'), m)
+            continue
+          }
+          if (status) {
+            await markRead(m.key)
+            await sendText(jid, status.running ? `Still working on your request (${Math.max(1, Math.floor(status.elapsedMs / 1000))}s).${status.queued ? ` ${status.queued} follow-up message(s) waiting.` : ''}`
+              : 'Your request is waiting to run.', m)
+            continue
+          }
+        }
+        const mergeable = verdict.role !== 'guest_unverified' && !/^!|^remind\b/i.test(text.trim())
+        inbox.push(key, { m, verdict }, { owner, mergeable,
+          group: `${owner}:${verdict.role}:${contextInfoOf(m).stanzaId || ''}`,
+        })
       } catch (err) {
         log('upsert failed:', err?.stack || err?.message)
       }

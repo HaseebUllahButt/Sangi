@@ -56,3 +56,24 @@ test('a bare filename resolves against the recursive index', async () => {
 test('a reply with no real file reference yields nothing', async () => {
   assert.deepEqual(await findMentionedFiles('all done, nothing attached'), [])
 })
+
+test('scoped basename lookup never attaches a file from another conversation', async () => {
+  const own = join(dir, 'chat-a')
+  const foreign = join(dir, 'chat-b')
+  await mkdir(own, { recursive: true })
+  await mkdir(foreign, { recursive: true })
+  await writeFile(join(foreign, 'private.pdf'), 'private')
+  const options = { roots: [own], allowAbsolute: false }
+  assert.deepEqual(await findMentionedFiles('`private.pdf`', options), [])
+  assert.deepEqual(await findMentionedFiles('`../chat-b/private.pdf`', options), [])
+  assert.deepEqual(await findMentionedFiles(`\`${join(foreign, 'private.pdf')}\``, options), [])
+})
+
+test('an ambiguous basename does not arbitrarily choose one course file', async () => {
+  const own = join(dir, 'ambiguous')
+  for (const course of ['math', 'physics']) {
+    await mkdir(join(own, course), { recursive: true })
+    await writeFile(join(own, course, 'lecture.pdf'), course)
+  }
+  assert.deepEqual(await findMentionedFiles('`lecture.pdf`', { roots: [own] }), [])
+})

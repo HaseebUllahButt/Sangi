@@ -91,3 +91,14 @@ test('contextFor only formats entries the caller may see', async () => {
   assert.doesNotMatch(bobBlock, /enrol flow steps/)
   assert.match(bobBlock, /bob version|generic steps/)
 })
+
+test('new worker knowledge is recalled only for its owner, even with forged shared entries', async () => {
+  const privateDirectory=await mkdtemp(join(tmpdir(),'sangi-private-knowledge-'))
+  await writeFile(join(privateDirectory,'knowledge.json'),JSON.stringify({entries:[
+    {owner:ALICE,type:'procedure',key:'verified-flow',value:'private worker recipe'},
+    {owner:BOB,type:'procedure',key:'forged',value:'foreign entry',shared:true},
+  ]}))
+  assert.match(await knowledge.contextFor({number:ALICE,privateDirectory}),/private worker recipe/)
+  assert.doesNotMatch(await knowledge.contextFor({number:ALICE,privateDirectory}),/foreign entry/)
+  assert.doesNotMatch(await knowledge.contextFor({number:ALICE,jid:GROUP_A,privateDirectory}),/private worker recipe/)
+})
