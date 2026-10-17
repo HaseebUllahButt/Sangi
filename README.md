@@ -1,94 +1,51 @@
-# Sangi — personal AI assistant over WhatsApp
+# Sangi
 
-A WhatsApp bot that pairs your number with an AI assistant (via [opencode](https://opencode.ai)). It handles messages, voice notes, images, scheduled tasks, bursts, and file delivery.
+A personal WhatsApp assistant with conversation history, tools, persistent browser sessions, voice notes, reminders, and file delivery.
 
-## Quick start (server)
+## Run
 
-Requires: **Node.js 20.6+**.
+Requires Linux with working unprivileged user namespaces, bubblewrap, Node.js 22.21+ or 24.5+, npm, and a native OpenCode executable. Setup verifies isolation, installs dependencies and Chromium, and creates the environment file. Install the operating system's Chromium libraries separately when needed.
 
-```bash
-git clone https://github.com/HaseebUllahButt/Sangi.git
-cd Sangi
-./setup.sh
-```
-
-The script installs npm deps, installs the opencode brain if missing, and generates `.env` for you.
-
-Then edit `.env`:
-
-| Variable | What it is |
-|---|---|
-| `GROQ_API_KEY` | Groq key for voice-note transcription (free at console.groq.com) |
-| `ALLOWED_NUMBERS` | Owner number(s), comma-separated, digits only — owners get full access; unknown direct messages only get invite onboarding |
-| `OPENCODE_URL` | Brain server URL (default `http://127.0.0.1:4096`) |
-| `PAIR_PHONE_NUMBER` | Set to your number to get an 8-digit pairing code instead of a QR (handy headless) |
-| `BROWSER_STATE_KEY` | Base64-encoded 32-byte key for encrypted browser state |
-| `BROWSER_STATE_DIR` | Optional directory for encrypted browser state |
-| `BROWSER_EXECUTABLE_PATH` | Optional Chromium executable path |
-
-Start it:
-
-```bash
+```sh
+npm run setup
+# Fill in .env using .env.example.
 npm start
 ```
 
-On first run the bot prints a QR code (or pairing code) — scan it in WhatsApp → Linked Devices. That's it.
+Scan the QR code, or set `PAIR_PHONE_NUMBER` for a pairing code. `ALLOWED_NUMBERS` grants chat access; `ADMIN_NUMBER` controls administration. Unknown senders get invite onboarding.
 
-## What it does
+`npm start` starts the WhatsApp controller. Each verified user gets a private engine on demand, with separate files, browser state, account caches and process/network namespaces. A group request gets a separate user-and-group sandbox. Engines cannot reach host services or other users; public web access goes through a restricted proxy. A machine without working isolation refuses tool work rather than using the host account.
 
-- Chat AI replies in your language, personality in `AGENTS.md`
-- Voice notes transcribed via Groq (`.ogg`)
-- Incoming images are passed to the assistant for inspection
-- Unknown direct messages get invite-code onboarding without an LLM session
-- Scheduled tasks: drop JSON into `task-queue/` (see `AGENTS.md`)
-- Burst/multi-message sends, file delivery through `workspace/`
+Tool work is dispatched into a separate worker session. The chat stays available while it runs. Acceptance is confirmed before an acknowledgement; verified results return to the original conversation. Ask “still working?” or “stop” for immediate controls over your own work. On restart, unfinished jobs are reported as interrupted instead of replaying actions.
 
-## Running as a service (optional)
+## Commands
 
-```bash
-sudo tee /etc/systemd/system/sangi.service >/dev/null <<'EOF'
-[Unit]
-Description=Sangi WhatsApp bot
-After=network-online.target
+| Command | Purpose |
+| --- | --- |
+| `npm start` | Start the managed service |
+| `npm run check` | Check syntax, local imports, and all tests |
+| `npm test` | Run the test suite |
+| `npm run test:access` | Run access policy checks |
+| `npm run brain` | Standalone host diagnostic only, not used by WhatsApp |
+| `npm run start:bot` | Run the controller without its restart supervisor |
+| `npm run sessions:compact` | Compact private tenant conversation histories |
+| `npm run backup -- --dry-run` | Preview a document backup |
 
-[Service]
-WorkingDirectory=/opt/Sangi
-ExecStart=/usr/bin/node --env-file=.env index.js
-Restart=on-failure
-RestartSec=5
+## Repository layout
 
-[Install]
-WantedBy=multi-user.target
-EOF
-sudo systemctl enable --now sangi
-```
+| Location | Contents |
+| --- | --- |
+| `src/` | Application code; browser integration is in `src/browser/` |
+| `scripts/` | Setup, startup, checks, maintenance, and PORTAL commands |
+| `test/` | Automated tests, using temporary state |
+| `docs/` | Architecture and deployment instructions |
+| `.opencode/tools/` | OpenCode tool entrypoints |
+| `.opencode/plugins/` | Foreground and worker execution gates |
+| `AGENTS.md` | Assistant behavior and task instructions |
+| `opencode.json` | Brain models and tool permissions |
 
-The bot auto-starts the opencode brain (`npm run brain`) when needed, or run it yourself and set `OPENCODE_URL`.
+Runtime data stays separate from source and is ignored by Git. Private engines live under `runtime/users/`; controller-only job journals live under `runtime/jobs/`. WhatsApp credentials and delivery retries remain outside every sandbox. Retired tools and old generation jobs are preserved under `runtime/archive/` and excluded from Docker builds.
 
-## Running with Docker
+The conversation supports short message bursts, quoted replies, private standing preferences, and immediate text status/stop controls during long work. See the [flow research](docs/agent-flow-research.md) for the product comparisons and next priorities.
 
-No node/python on the host needed — everything (brain included) runs in one container:
-
-```bash
-git clone https://github.com/HaseebUllahButt/Sangi.git
-cd Sangi
-cp .env.example .env   # fill in GROQ_API_KEY / ALLOWED_NUMBERS
-
-docker build -t sangi .
-docker run -d --name sangi \
-  --env-file .env \
-  -v $PWD/creds:/app/creds \
-  -v $PWD/workspace:/app/workspace \
-  -v $PWD/downloads:/app/downloads \
-  -v $PWD/task-queue:/app/task-queue \
-  -v $PWD/outbox:/app/outbox \
-  sangi
-```
-
-Check the QR:
-
-```bash
-docker logs -f sangi     # QR / pairing code appears here
-```
-
-Volumes keep your WhatsApp session and files after container restarts.
+See [architecture](docs/architecture.md), [operations](docs/operations.md), and [.env.example](.env.example) for configuration.
