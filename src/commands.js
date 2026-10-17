@@ -1,4 +1,4 @@
-import { BRAIN_URL, OWNER_NUMBERS } from './config.js'
+import { OWNER_NUMBERS, RESTART_EXIT_CODE } from './config.js'
 import { isGroup } from './jid.js'
 import * as groups from './groups.js'
 import * as behavior from './behavior.js'
@@ -9,8 +9,8 @@ import { deleteSession } from './brain.js'
 import * as notes from './notes.js'
 import { sendText } from './messaging.js'
 import { parseCommand, isAdminCommand } from './command-spec.js'
-import { browserSessionManager } from './browser/runtime.js'
-import { runBrowserPersistenceCheck } from './browser/persistence-check.js'
+import { work } from './work.js'
+import { textPart } from './brain.js'
 
 // One table of commands instead of a chain of if-blocks. Access is already
 // decided in access.js, so a handler here can assume the sender is permitted.
@@ -29,7 +29,7 @@ define('status', {
     const scope = isGroup(jid)
       ? groups.isActive(jid) ? 'active in this group' : 'not active in this group'
       : 'direct chat'
-    await sendText(jid, `Online for ${minutes} min. ${scope}.\nBrain: ${BRAIN_URL}`, quoted)
+    await sendText(jid, `Online for ${minutes} min. ${scope}. Private execution per user.`, quoted)
   },
 })
 
@@ -56,6 +56,8 @@ define('help', {
     }
     lines.push('')
     lines.push('"remind me in 10 min to <thing>" or "remind me at 5pm <thing>". I ping you later.')
+    lines.push('During work: "still working?" for status, "stop" to end your current turn.')
+    lines.push('In a private chat: "forget my preferences" clears your saved reply preferences.')
     lines.push('')
     lines.push('Everything else goes to the AI agent: text, images, voice notes and files.')
     if (isGroup(jid)) lines.push('In a group, mention me or reply to me and I answer.')
@@ -65,8 +67,8 @@ define('help', {
 
 define('reset', {
   summary: 'clear my memory of this conversation',
-  run: async ({ jid, quoted, sessionId }) => {
-    await deleteSession(sessionId || jid)
+  run: async ({ jid, quoted, sessionId, getBackend }) => {
+    await deleteSession(sessionId || jid, await getBackend())
     await notes.clear(sessionId || jid)
     await sendText(jid, 'Conversation memory cleared.', quoted)
   },
@@ -74,8 +76,8 @@ define('reset', {
 
 define('forget', {
   summary: 'drop my standing preferences',
-  run: async ({ jid, quoted }) => {
-    await behavior.forget()
+  run: async ({ jid, quoted, sessionId }) => {
+    await behavior.forget(sessionId || jid)
     await sendText(jid, 'Standing preferences cleared.', quoted)
   },
 })
@@ -106,13 +108,19 @@ define('deactivate', {
 
 define('browser-test', {
   summary: 'check persistent browser auth state',
-  run: async ({ jid, quoted, number }) => {
-    const result = await runBrowserPersistenceCheck(browserSessionManager(), number)
-    await sendText(
-      jid,
-      `Browser profile opened (${result.title}). Persistent counter: ${result.count}. Run !browser-test again; it should increase after a fresh browser launch.`,
-      quoted,
-    )
+  run: async ({ jid, quoted, number, role, sessionId, getBackend }) => {
+    if (isGroup(jid)) { await sendText(jid, 'Check your private browser in a direct chat.', quoted); return }
+    const backend = await getBackend()
+    let release
+    const acknowledged = new Promise(resolve => { release = resolve })
+    try {
+      await work.start({ owner: number, scope: sessionId, tenant: backend.id, kind: 'web', request: {
+        backend, jid, quoted, acknowledged,
+        prompt: 'Use the browser tool to open https://example.com/. Increment the localStorage counter sangi-persistence-check. Report the page title and counter. Make no other external actions.',
+        parts: [textPart(`[Access role: ${role} | number: ${number}]`)],
+      } })
+      await sendText(jid, 'The private browser check is queued.', quoted)
+    } finally { release() }
   },
 })
 
@@ -128,7 +136,7 @@ define('restart', {
   summary: 'restart bot to apply config changes',
   run: async ({ jid, quoted }) => {
     await sendText(jid, 'Restarting to apply new config...', quoted)
-    setTimeout(() => process.exit(0), 800)
+    setTimeout(() => process.exit(RESTART_EXIT_CODE), 800)
   },
 })
 
@@ -164,7 +172,7 @@ define('offboard', {
 })
 
 // Returns true when the text was handled as a command or a reminder.
-export async function dispatch({ jid, text, quoted, role, number, sessionId = jid }) {
+export async function dispatch({ jid, text, quoted, role, number, sessionId = jid, getBackend }) {
   const parsed = parseCommand(text)
   if (parsed) {
     const cmd = registry.get(parsed.name)
@@ -184,7 +192,7 @@ export async function dispatch({ jid, text, quoted, role, number, sessionId = ji
       await sendText(jid, `!${parsed.name} is admin-only.`, quoted)
       return true
     }
-    await cmd.run({ jid, quoted, role, number, args: parsed.args, sessionId })
+    await cmd.run({ jid, quoted, role, number, args: parsed.args, sessionId, getBackend })
     return true
   }
 

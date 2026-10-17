@@ -3,6 +3,7 @@ import { readJson, writeJson } from './store.js'
 import { DIRS, ADMIN_NUMBERS } from './config.js'
 import { digitsOf, isGroup, userPart } from './jid.js'
 import * as contacts from './contacts.js'
+import { readPrivateJson } from './isolation/tenants.js'
 
 const FILE = join(DIRS.creds, 'knowledge.json')
 
@@ -104,8 +105,16 @@ export async function all() {
 }
 
 // Formatted block for prompt injection — only entries this owner may see.
-export async function contextFor({ number = '', jid = '', limit = 5 } = {}) {
-  const list = await visibleTo({ number, jid })
+export async function contextFor({ number = '', jid = '', limit = 5, privateDirectory = '' } = {}) {
+  let list = await visibleTo({ number, jid })
+  if (privateDirectory) {
+    const own = await readPrivateJson(privateDirectory, 'knowledge.json', { entries: [] })
+    const ownerKey = isGroup(jid) ? jid : resolveOwner(number)
+    const local = (Array.isArray(own.entries) ? own.entries : []).filter(e => e.owner === ownerKey)
+    const merged = new Map(list.map(e => [`${e.owner}:${e.type}:${e.key}`, e]))
+    for (const entry of local) merged.set(`${entry.owner}:${entry.type}:${entry.key}`, entry)
+    list = [...merged.values()]
+  }
   if (!list.length) return ''
   const lines = list.slice(-limit).map(e => `[${e.type}:${e.key}] ${JSON.stringify(e.value).slice(0, 180)}`)
   return lines.join('\n')

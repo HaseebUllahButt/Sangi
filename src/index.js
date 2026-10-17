@@ -1,4 +1,4 @@
-import { OWNER_NUMBERS, BRAIN_URL } from './config.js'
+import { OWNER_NUMBERS, DIRS } from './config.js'
 import { log } from './log.js'
 import * as contacts from './contacts.js'
 import * as groups from './groups.js'
@@ -8,12 +8,10 @@ import * as access from './access.js'
 import { deliver } from './deliver.js'
 import { start } from './connection.js'
 import { setDeliver, setTargetResolver, setBurstGate, setPrivilegedOrigin } from './scheduler.js'
-import { digitsOf, sameNumber } from './jid.js'
-import { watch } from 'node:fs'
+import { digitsOf, sameNumber, isGroup } from './jid.js'
 import { join } from 'node:path'
-import { ROOT } from './config.js'
 
-// Wiring only. Everything with behaviour of its own lives in lib/.
+// Wiring only. Implementation lives in src/; this file only wires modules together.
 
 function resolveTarget(digits) {
   const wanted = digitsOf(digits)
@@ -26,28 +24,25 @@ function resolveTarget(digits) {
 }
 
 import * as knowledge from './knowledge.js'
-import * as dispatch from './dispatch.js'
-import * as handler from './handler.js'
 import * as invite from './invite.js'
 import * as alias from './alias.js'
-import * as moodle from './moodle.js'
 
 async function main() {
-  await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), dispatch.load(), invite.load(), alias.load().catch(()=>{})])
+  await Promise.all([contacts.load(), groups.load(), behavior.load(), knowledge.load(), invite.load(), alias.load().catch(()=>{})])
 
   // Enforce invariant: unverified users must have no LLM context.
   // Stash and clear any wa-sessions that belong to now-unverified numbers so they always hit onboarding fresh.
   // If they re-verify later, handler restores stashed session.
   try {
     const { readFile } = await import('node:fs/promises')
-    const waRaw = await readFile(join(ROOT, 'creds/wa-sessions.json'), 'utf8').catch(() => '{}')
+    const waRaw = await readFile(join(DIRS.creds, 'wa-sessions.json'), 'utf8').catch(() => '{}')
     const map = JSON.parse(waRaw || '{}')
     const { stashSession } = await import('./brain.js')
     for (const jid of Object.keys(map)) {
       // Dispatch sub-sessions (parentJid::type) are not contacts — the LID part
       // resolves to an unverified-looking number and would get stashed, wiping
       // the sub-agent's context on every restart.
-      if (jid.includes('::')) continue
+      if (isGroup(jid) || jid.includes('::')) continue
       // Resolve number for this jid via contacts or digits
       let digits = access.resolveSenderNumber({ jid, participant: '', senderPn: '' })
       if (!digits) digits = digitsOf(jid)
@@ -65,11 +60,11 @@ async function main() {
   } catch (e) { log('unverified cleanup failed:', e.message) }
 
   if (OWNER_NUMBERS.length === 0) {
-    log('WARNING: ALLOWED_NUMBERS is empty — every direct message will be answered.')
+    log('WARNING: ALLOWED_NUMBERS is empty — unknown direct messages are limited to invite onboarding.')
   } else {
     log('owners:', OWNER_NUMBERS.join(', '))
   }
-  log('brain:', BRAIN_URL)
+  log('execution: private per-user Linux namespaces')
 
   setDeliver((jid, out) => deliver(jid, out, undefined))
   setTargetResolver(resolveTarget)
@@ -83,79 +78,21 @@ async function main() {
 
   outbox.startRetryLoop()
 
-  // Per-user Moodle MCP servers are registered on the brain at runtime (never
-  // in opencode.json — that would trigger the restart watcher). Re-sync them
-  // here so they survive restarts of either process.
-  moodle.syncLive().catch((e) => log('moodle sync failed:', e.message))
-
   await start()
 }
 
-// Auto-restart on code/config changes — protects context, doesn't disturb other sessions
-function setupAutoRestart() {
-  const watchPaths = ['AGENTS.md', 'src/brain.js', 'src/scheduler.js', 'index.js', 'opencode.json', 'src']
-  let timer = null
-  let restarting = false
-  const trigger = (path) => {
-    if (restarting) return
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(async () => {
-      restarting = true
-      log('auto-restart: change detected in', path, '— restarting gracefully (context preserved)')
-      // Notify active chats that we're restarting — dispatch state and knowledge are persisted
-      try {
-        const { socket } = await import('./context.js')
-        const sock = socket()
-        if (sock) {
-          const { activity } = await import('./scheduler.js')
-          // activity is a Map of jid -> lastActive
-          const now = Date.now()
-          for (const [jid, ts] of activity.entries()) {
-            if (now - ts < 5 * 60 * 1000) {
-              try { await sock.sendMessage(jid, { text: 'Restarting, back in a few seconds. Nothing lost.' }) } catch {}
-            }
-          }
-        }
-      } catch {}
-      // A dispatched sub-agent may still be running — the edit that triggered
-      // this restart may even have come from it. Give in-flight jobs time to
-      // land (cap 10 min) instead of killing them mid-run. The same goes for an
-      // ordinary reply: editing lib/ or scheduler.js is exactly what the bot
-      // does while debugging itself, so the turn that triggered this restart is
-      // usually still mid-answer.
-      const deadline = Date.now() + 10 * 60 * 1000
-      while ((dispatch.activeCount() > 0 || handler.activeReplies() > 0) && Date.now() < deadline) {
-        log('auto-restart: waiting on', dispatch.activeCount(), 'dispatch job(s) and', handler.activeReplies(), 'reply/replies')
-        await new Promise((r) => setTimeout(r, 5_000))
-      }
-      // Let current queues drain briefly, then exit for systemd to restart
-      setTimeout(() => process.exit(0), 2500)
-    }, 1500)
-  }
-  for (const p of watchPaths) {
-    try {
-      watch(join(ROOT, p), { recursive: p === 'src' }, (event, filename) => {
-        if (filename && filename.endsWith('.tmp')) return
-        trigger(filename || p)
-      })
-    } catch {}
-  }
-  log('auto-restart watcher active (AGENTS.md, brain.js, lib/, etc) — context preserved on restart')
-}
-
-setupAutoRestart()
-
-// Startup hits the network (fetchLatestBaileysVersion). Exiting on a transient
-// DNS failure just handed the same tight loop to systemd, so retry in process.
+// The service manager owns restarts. Fatal failures exit so it can recover
+// the process instead of leaving a partially initialized bot running.
 main().catch((err) => {
-  log('initial start failed:', err?.stack || err?.message)
-  setTimeout(() => {
-    main().catch((retryErr) => {
-      log('retry failed, exiting for systemd to restart:', retryErr?.message)
-      process.exit(1)
-    })
-  }, 10_000)
+  log('startup failed:', err?.stack || err?.message)
+  process.exit(1)
 })
 
-process.on('unhandledRejection', (err) => log('unhandled rejection:', err?.stack || err))
-process.on('uncaughtException', (err) => log('uncaught exception:', err?.stack || err))
+process.on('unhandledRejection', (err) => {
+  log('unhandled rejection:', err?.stack || err)
+  process.exit(1)
+})
+process.on('uncaughtException', (err) => {
+  log('uncaught exception:', err?.stack || err)
+  process.exit(1)
+})
