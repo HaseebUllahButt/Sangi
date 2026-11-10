@@ -1,0 +1,102 @@
+import './helpers.js'
+import { FRIEND, wait } from './helpers.js'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { parseWhen, nextRun, validRepeat } from '../src/time.js'
+import { createInbox } from '../src/inbox.js'
+import { answerOf } from '../src/helm.js'
+import { STOP_WORDS } from '../src/outgoing.js'
+import { failureText } from '../src/chat.js'
+import { parse, addressesBot } from '../src/wa/incoming.js'
+import * as identity from '../src/wa/identity.js'
+
+test('local times are read in the owner time zone', () => {
+  // 17:00 in Karachi is 12:00 UTC.
+  assert.equal(new Date(parseWhen('2026-11-08T17:00')).toISOString(), '2026-11-08T12:00:00.000Z')
+  const now = Date.now()
+  assert.equal(parseWhen('+600', now), now + 600_000)
+  assert.equal(new Date(parseWhen('2026-11-08T17:00:00Z')).toISOString(), '2026-11-08T17:00:00.000Z')
+  assert.throws(() => parseWhen('tomorrowish'))
+})
+
+test('repeat rules move to the right next time', () => {
+  const fri = parseWhen('2026-11-06T09:00') // a Friday
+  assert.equal(new Date(nextRun(fri, 'daily')).toISOString(), new Date(parseWhen('2026-11-07T09:00')).toISOString())
+  assert.equal(new Date(nextRun(fri, 'weekdays')).toISOString(), new Date(parseWhen('2026-11-09T09:00')).toISOString())
+  assert.equal(new Date(nextRun(parseWhen('2026-01-31T09:00'), 'monthly')).toISOString(), new Date(parseWhen('2026-02-28T09:00')).toISOString())
+  assert.equal(nextRun(fri, 'every 5 minutes') - fri, 15 * 60_000, 'at least 15 minutes apart')
+  assert.equal(validRepeat(undefined), null)
+  assert.throws(() => validRepeat('every second'))
+})
+
+test('only text after the last tool step is the answer', () => {
+  const turn = (items) => ({ items: items.map(([kind, text]) => ({ kind, text: text || '' })) })
+  assert.equal(answerOf(turn([['text', 'checking now'], ['command'], ['text', 'It is 31C.']])), 'It is 31C.')
+  assert.equal(answerOf(turn([['thinking', 'hmm'], ['text', 'Hi.']])), 'Hi.')
+  assert.equal(answerOf(turn([['text', 'on it'], ['command']])), '')
+  assert.equal(answerOf(undefined), '')
+})
+
+test('stop words', () => {
+  for (const t of ['stop', 'STOPPP', 'bas karo', 'rehne do', 'never mind', '!stop', 'stop now']) assert.ok(STOP_WORDS.test(t), t)
+  for (const t of ['stop the music in my playlist', 'how do I stop smoking']) assert.ok(!STOP_WORDS.test(t), t)
+})
+
+test('error lines are plain', () => {
+  assert.match(failureText(new Error('usage limit reached')), /quota/)
+  assert.match(failureText(new Error('account "codex" is not signed in')), /not working/)
+  assert.match(failureText(new Error('VM is unreachable')), /cannot reach Helm/)
+})
+
+test('inbox joins a burst from one person into one request', async () => {
+  const runs = []
+  const inbox = createInbox({ run: async (key, batch) => { runs.push(batch.map((b) => b.text)) }, cancel: async () => {} })
+  inbox.push('k', { sender: 'a', text: 'get assignments' })
+  inbox.push('k', { sender: 'a', text: 'only overdue' })
+  inbox.push('k', { sender: 'b', text: 'hi' })
+  await wait(1600)
+  assert.deepEqual(runs, [['get assignments', 'only overdue'], ['hi']])
+})
+
+test('stop cancels only the sender, others keep going', async () => {
+  let release
+  const runs = []
+  const cancelled = []
+  const inbox = createInbox({
+    run: async (key, batch, signal) => {
+      runs.push(batch[0].text)
+      if (batch[0].text === 'slow') await new Promise((r) => { release = r; signal.addEventListener('abort', r) })
+    },
+    cancel: async (key) => { cancelled.push(key) },
+  })
+  inbox.push('g', { sender: 'a', text: 'slow', alone: true })
+  await wait(50)
+  inbox.push('g', { sender: 'b', text: 'b-task' })
+  assert.equal(inbox.status('g', 'a').busy, true)
+  assert.equal(inbox.status('g', 'a').mine, true)
+  const other = await inbox.stop('g', 'b')
+  assert.equal(other.stopped, false, 'b cannot stop a')
+  assert.equal(other.dropped, 1)
+  inbox.push('g', { sender: 'b', text: 'b-again' })
+  const mine = await inbox.stop('g', 'a')
+  assert.equal(mine.stopped, true)
+  await wait(1600)
+  assert.deepEqual(runs, ['slow', 'b-again'])
+  assert.deepEqual(cancelled, ['g'])
+  release?.()
+})
+
+test('group messages need a mention, a reply, or the bot name', () => {
+  identity.adoptSocketUser({ id: '923000000000:5@s.whatsapp.net' })
+  const group = '120363000000000000@g.us'
+  const plain = parse({ key: { remoteJid: group, participant: `${FRIEND}@s.whatsapp.net`, id: '1' }, message: { conversation: 'lunch?' }, messageTimestamp: 1 })
+  assert.equal(addressesBot(plain, 'Sangi'), false)
+  const named = parse({ key: { remoteJid: group, participant: `${FRIEND}@s.whatsapp.net`, id: '2' }, message: { conversation: 'Sangi what is 2+2' }, messageTimestamp: 1 })
+  assert.equal(addressesBot(named, 'Sangi'), true)
+  const tagged = parse({ key: { remoteJid: group, participant: `${FRIEND}@s.whatsapp.net`, id: '3' }, message: { extendedTextMessage: { text: '@923000000000 hi', contextInfo: { mentionedJid: ['923000000000@s.whatsapp.net'] } } }, messageTimestamp: 1 })
+  assert.equal(addressesBot(tagged, 'Sangi'), true)
+  assert.equal(tagged.number, FRIEND)
+  const dm = parse({ key: { remoteJid: `${FRIEND}@s.whatsapp.net`, id: '4' }, message: { conversation: 'yo' }, messageTimestamp: 1 })
+  assert.equal(addressesBot(dm, 'Sangi'), true)
+  assert.equal(parse({ key: { remoteJid: group, id: '5' }, message: { reactionMessage: {} } }), null)
+})
