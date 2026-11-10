@@ -46,6 +46,16 @@ export async function start(next) {
   return connect()
 }
 
+// Show the bot as online all the time, so the owner sees it is there.
+let onlineTimer = null
+function stayOnline(sock) {
+  clearInterval(onlineTimer)
+  const ping = () => { if (currentSock === sock) sock.sendPresenceUpdate('available').catch(() => {}) }
+  ping()
+  onlineTimer = setInterval(ping, 60_000)
+  onlineTimer.unref?.()
+}
+
 async function connect() {
   if (currentSock) {
     try { currentSock.ev.removeAllListeners() } catch {}
@@ -62,7 +72,7 @@ async function connect() {
     version,
     auth: state,
     printQRInTerminal: false,
-    markOnlineOnConnect: false,
+    markOnlineOnConnect: true,
     syncFullHistory: false,
     browser: ['Mac OS', 'Chrome', '14.4.1'],
     shouldIgnoreJid,
@@ -93,6 +103,7 @@ async function connect() {
       identity.adoptSocketUser(sock.user)
       attempt = 0
       log('connected to WhatsApp as', sock.user?.id)
+      stayOnline(sock)
       outbox.flush().catch((err) => log('outbox flush error:', err.message))
       Promise.resolve(handlers.onOpen(sock)).catch((err) => log('on open failed:', err.message))
     }
