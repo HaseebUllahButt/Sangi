@@ -14,7 +14,8 @@ let starting = null
 async function alive(id) {
   try {
     const { session } = await helm.session(id)
-    return Boolean(session) && !session.archived && !['exited', 'deleted'].includes(session.status)
+    // An archived chat still works: it is only hidden from the sidebar.
+    return Boolean(session) && !['exited', 'deleted'].includes(session.status)
   } catch (err) {
     if (/no session|not found|unknown/i.test(err.message)) return false
     throw err
@@ -30,6 +31,7 @@ export async function chatId() {
     const session = await helm.startChat({
       cwd: DIRS.assistant, account: HELM.account, model: HELM.model, effort: HELM.effort, mode: HELM.mode, title: HELM.title,
     })
+    if (HELM.hide) await helm.archive(session.id).catch((err) => log('could not hide the chat:', err.message))
     state.brain = { sessionId: session.id, account: HELM.account, startedAt: Date.now() }
     await save()
     log('started brain chat', session.id, 'on account', HELM.account)
