@@ -45,6 +45,8 @@ export const HELM = {
   // Helm permission mode for the brain chat; empty keeps the account default.
   mode: process.env.HELM_MODE || '',
   title: process.env.HELM_TITLE || 'Sangi (WhatsApp)',
+  // Keep the brain chat out of the Helm sidebar (it stays under Archived). HELM_HIDE=0 shows it.
+  hide: process.env.HELM_HIDE !== '0',
   turnTimeoutMs: int('TURN_TIMEOUT_MS', 30 * 60_000),
   pollMs: 1000,
 }

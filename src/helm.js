@@ -104,6 +104,11 @@ export async function send(id, text, attachments = []) {
   return messageId
 }
 
+export async function archive(id, archived = true) {
+  const M = await methods()
+  return rpc(M.SESSION_ARCHIVE, { id, archived })
+}
+
 export async function interrupt(id) {
   const M = await methods()
   return rpc(M.SESSION_INTERRUPT, { id })

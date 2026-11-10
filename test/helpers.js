@@ -58,7 +58,7 @@ export async function until(check, ms = 3000) {
 export function fakeHelmInstall() {
   const root = join(dir, 'helm')
   const put = (path, body) => { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), body) }
-  put('packages/protocol/index.js', `export const M = { AGENT_LIST: 'agent.list', SESSION_START: 'session.start', SESSION_EVENTS: 'session.events', SESSION_INTERRUPT: 'session.interrupt', SESSION_ANSWER: 'session.answer', SESSION_KILL: 'session.kill' }`)
+  put('packages/protocol/index.js', `export const M = { AGENT_LIST: 'agent.list', SESSION_START: 'session.start', SESSION_EVENTS: 'session.events', SESSION_INTERRUPT: 'session.interrupt', SESSION_ANSWER: 'session.answer', SESSION_KILL: 'session.kill', SESSION_ARCHIVE: 'session.archive' }`)
   put('packages/protocol/network.js', `export const requireNetwork = () => ({ self: 'vm1', machines: { vm1: { id: 'vm1', name: 'VM' } } })`)
   put('packages/protocol/reliable-input.js', `export const reliableInput = (rpc, params, { messageId }) => rpc('session.deliver', { ...params, messageId }, 10000)`)
   put('packages/connect/src/hub-client.js', `export const hubRpc = (net, env, method, params) => globalThis.fakeHelm(method, params)`)
@@ -95,6 +95,7 @@ export function fakeBrain(answer) {
       return { ok: true }
     }
     if (method === 'session.answer') { log.answered = p; if (open) open.pending = []; open?.release?.(); return { ok: true } }
+    if (method === 'session.archive') { const s = log.sessions.find((x) => x.id === p.id); if (s) s.archived = p.archived; return { session: { id: p.id, archived: p.archived } } }
     if (method === 'session.deliver') {
       const local = `local-${p.messageId}`
       push({ session: p.id, type: 'turn.start', turnId: local, messageId: p.messageId, text: p.data })

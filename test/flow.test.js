@@ -40,6 +40,7 @@ test('the same Helm chat is reused for the next message', async () => {
   await until(() => textsTo(dm(OWNER)).length === 2)
   assert.equal(helm.sessions.length, 1)
   assert.equal(delivered().at(-1).p.id, 's1')
+  assert.equal(helm.sessions[0].archived, true, 'the chat is hidden from the sidebar but still used')
 })
 
 test('quick messages in a row go as one', async () => {
