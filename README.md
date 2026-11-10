@@ -1,51 +1,66 @@
 # Sangi
 
-A personal WhatsApp assistant with conversation history, tools, persistent browser sessions, voice notes, reminders, and file delivery.
+Your personal assistant on WhatsApp, powered by Helm.
 
-## Run
+You text Sangi. Sangi passes the message to one long-lived Helm chat (the "brain") and sends its answer back to WhatsApp. The brain is a real coding agent in your Helm network, so it can work on any of your machines, run commands, read and write files, browse, and start helpers. You can also open the same chat in the Helm app.
 
-Requires Linux with working unprivileged user namespaces, bubblewrap, Node.js 22.21+ or 24.5+, npm, and a native OpenCode executable. Setup verifies isolation, installs dependencies and Chromium, and creates the environment file. Install the operating system's Chromium libraries separately when needed.
+Only you get answers. Everyone else, and every group, is ignored.
+
+## What you can do
+
+| You send | What happens |
+| --- | --- |
+| Any message, voice note, picture or file | The brain gets it and answers |
+| `status` or "still working?" | Says what it is doing, at once |
+| `stop` or `bas karo` | Stops the current work |
+| `!new` | Starts a fresh brain chat |
+| `!approval on` / `!approval off` | Ask before it messages anyone for you (on by default) |
+| `yes` / `no` | Answers the open question: a Helm approval, or a message waiting to go out |
+
+The brain can also:
+- set reminders and repeating jobs ("every morning at 9 check X and tell me"), and list, pause or cancel them;
+- send you files and pictures;
+- message other people for you. It shows you the message first and waits for your yes. Hard limits always apply: 10 messages per request, 30 per hour, 15 per hour to one person. If that person says "stop", the rest is dropped and you are told.
+
+It keeps lasting notes about you in `assistant/MEMORY.md` (not in git).
+
+## Run it
+
+On the machine that runs Helm (normally the VM):
 
 ```sh
-npm run setup
-# Fill in .env using .env.example.
+npm install
+cp .env.example .env     # set OWNER_NUMBER and HELM_ACCOUNT
 npm start
 ```
 
-Scan the QR code, or set `PAIR_PHONE_NUMBER` for a pairing code. `ALLOWED_NUMBERS` grants chat access; `ADMIN_NUMBER` controls administration. Unknown senders get invite onboarding.
+Scan the QR code (WhatsApp > Linked Devices), or set `PAIR_PHONE_NUMBER` to get a code. `helm agents` lists the accounts you can use for `HELM_ACCOUNT`.
 
-`npm start` starts the WhatsApp controller. Each verified user gets a private engine on demand, with separate files, browser state, account caches and process/network namespaces. A group request gets a separate user-and-group sandbox. Engines cannot reach host services or other users; public web access goes through a restricted proxy. A machine without working isolation refuses tool work rather than using the host account.
+`npm run check` checks the code and runs the tests. The tests use a fake Helm and a fake WhatsApp.
 
-Tool work is dispatched into a separate worker session. The chat stays available while it runs. Acceptance is confirmed before an acknowledgement; verified results return to the original conversation. Ask “still working?” or “stop” for immediate controls over your own work. On restart, unfinished jobs are reported as interrupted instead of replaying actions.
+## How it is built
 
-## Commands
+```mermaid
+flowchart LR
+  WA[Your WhatsApp] --> wa[src/wa: connect, read, send]
+  wa --> chat[src/chat.js: owner only, commands, queue]
+  chat --> brain[src/brain.js]
+  brain --> helm[src/helm.js: Helm's own client]
+  helm --> agent[Helm chat on the VM]
+  agent -- runs --> cli[scripts/sangi.js]
+  cli --> bridge[src/bridge.js] --> tools[src/tools.js: files, reminders, sending]
+```
 
-| Command | Purpose |
+| Place | What it holds |
 | --- | --- |
-| `npm start` | Start the managed service |
-| `npm run check` | Check syntax, local imports, and all tests |
-| `npm test` | Run the test suite |
-| `npm run test:access` | Run access policy checks |
-| `npm run brain` | Standalone host diagnostic only, not used by WhatsApp |
-| `npm run start:bot` | Run the controller without its restart supervisor |
-| `npm run sessions:compact` | Compact private tenant conversation histories |
-| `npm run backup -- --dry-run` | Preview a document backup |
-
-## Repository layout
-
-| Location | Contents |
-| --- | --- |
-| `src/` | Application code; browser integration is in `src/browser/` |
-| `scripts/` | Setup, startup, checks, maintenance, and LMS commands |
-| `test/` | Automated tests, using temporary state |
-| `docs/` | Architecture and deployment instructions |
-| `.opencode/tools/` | OpenCode tool entrypoints |
-| `.opencode/plugins/` | Foreground and worker execution gates |
-| `AGENTS.md` | Assistant behavior and task instructions |
-| `opencode.json` | Brain models and tool permissions |
-
-Runtime data stays separate from source and is ignored by Git. Private engines live under `runtime/users/`; controller-only job journals live under `runtime/jobs/`. WhatsApp credentials and delivery retries remain outside every sandbox. Retired tools and old generation jobs are preserved under `runtime/archive/` and excluded from Docker builds.
-
-The conversation supports short message bursts, quoted replies, private standing preferences, and immediate text status/stop controls during long work. See the [flow research](docs/agent-flow-research.md) for the product comparisons and next priorities.
-
-See [architecture](docs/architecture.md), [operations](docs/operations.md), and [.env.example](.env.example) for configuration.
+| `src/wa/` | WhatsApp: connection, pairing, contacts, reading messages, sending, media, voice notes |
+| `src/chat.js` | What happens to each message |
+| `src/inbox.js` | Joins quick messages into one; status and stop |
+| `src/brain.js`, `src/helm.js` | The Helm chat: start it, send to it, read the answer, answer its questions |
+| `scripts/sangi.js` | The command the brain runs to reach WhatsApp |
+| `src/bridge.js`, `src/tools.js` | What that command can do |
+| `src/routines.js`, `src/time.js` | Reminders and repeating jobs |
+| `src/outgoing.js` | Messages to other people: approval, limits, stop |
+| `assistant/AGENTS.md` | The brain's voice and rules |
+| `data/` | What the bot saves (not in git) |
+| `creds/` | WhatsApp login (not in git) |
