@@ -40,6 +40,8 @@ export const HELM = {
   // A Helm account on the machine that runs the brain (see `helm agents`).
   account: process.env.HELM_ACCOUNT || 'codex',
   model: process.env.HELM_MODEL || '',
+  // Thinking level for the brain chat (for example low, medium, high); empty keeps the default.
+  effort: process.env.HELM_EFFORT || '',
   // Helm permission mode for the brain chat; empty keeps the account default.
   mode: process.env.HELM_MODE || '',
   title: process.env.HELM_TITLE || 'Sangi (WhatsApp)',
