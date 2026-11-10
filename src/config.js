@@ -1,80 +1,73 @@
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { digitsOf } from './jid.js'
 
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
-export const DIRS = {
-  // Overridable so tests can run against a scratch directory instead of the
-  // live auth/state folder.
-  creds: process.env.CREDS_DIR || join(ROOT, 'creds'),
-  downloads: join(ROOT, 'downloads'),
-  workspace: process.env.WORKSPACE_DIR || join(ROOT, 'workspace'),
-  outbox: join(ROOT, 'outbox'),
-  logs: join(ROOT, 'logs'),
-  taskQueue: join(ROOT, 'task-queue'),
-}
-
-export const FILES = {
-  lidMap: join(DIRS.creds, 'lid-map.json'),
-  groups: join(DIRS.creds, 'groups.json'),
-  legacyGroups: join(DIRS.creds, 'allowed-groups.json'),
-  behavior: join(DIRS.creds, 'behavior.json'),
-  incomingLog: join(DIRS.logs, 'incoming.jsonl'),
-  lastMessage: join(DIRS.logs, 'last-message.json'),
-  qrPng: join(ROOT, 'qr.png'),
-  publicQrPng: '/tmp/qr/qr.png',
-  publicQrRaw: '/tmp/qr/raw.txt',
-}
-
-// Owners: trusted allowlist — DM access and automatic verification.
-export const OWNER_NUMBERS = String(process.env.ALLOWED_NUMBERS || '')
-  .split(',')
-  .map(digitsOf)
-  .filter(Boolean)
-
-// Admins: the ONLY users with control powers (commands, group activation,
-// behavior changes, user management). Defaults to the first allowlist entry.
-// There is no path to become an admin at runtime — it is config only.
-const adminFromEnv = String(process.env.ADMIN_NUMBER || process.env.ADMIN_NUMBERS || '')
-  .split(',')
-  .map(digitsOf)
-  .filter(Boolean)
-export const ADMIN_NUMBERS = adminFromEnv.length ? adminFromEnv : OWNER_NUMBERS.slice(0, 1)
-
-export const BRAIN_URL = process.env.OPENCODE_URL || 'http://127.0.0.1:4096'
-export const RESTART_EXIT_CODE = 75
-export const PAIR_PHONE_NUMBER = digitsOf(process.env.PAIR_PHONE_NUMBER)
-
-export const LIMITS = {
-  maxText: 3900,
-  // WhatsApp documents go up to 2GB; 512MB keeps sends in RAM safely
-  // (the whole file is buffered for upload) while covering lecture zips.
-  maxFile: 512 * 1024 * 1024,
-  maxImage: 16 * 1024 * 1024,
-  maxDocxChars: 12000,
-}
-
-function intFromEnv(name, fallback) {
+const digits = (value) => String(value || '').replace(/[^0-9]/g, '')
+const int = (name, fallback) => {
   const value = Number(process.env[name])
   return Number.isFinite(value) && value >= 0 ? value : fallback
 }
 
-// Guests are anyone who is not an owner, talking in an activated group.
-export const RATE = {
-  guest: [
-    { windowMs: 60_000, limit: intFromEnv('GUEST_MSGS_PER_MIN', 4) },
-    { windowMs: 3_600_000, limit: intFromEnv('GUEST_MSGS_PER_HOUR', 30) },
-  ],
-  group: [
-    { windowMs: 60_000, limit: intFromEnv('GROUP_MSGS_PER_MIN', 12) },
-    { windowMs: 3_600_000, limit: intFromEnv('GROUP_MSGS_PER_HOUR', 90) },
-  ],
+// Everything the bot writes lives under DATA_DIR, except the WhatsApp login,
+// which keeps its old place so an existing pairing survives.
+const DATA = process.env.DATA_DIR || join(ROOT, 'data')
+
+export const DIRS = {
+  creds: process.env.CREDS_DIR || join(ROOT, 'creds'),
+  data: DATA,
+  downloads: join(DATA, 'downloads'),
+  outbox: join(DATA, 'outbox'),
+  // The brain chat works in this folder. Its AGENTS.md is the assistant's
+  // voice and rules; its MEMORY.md is what it keeps about the owner.
+  assistant: process.env.ASSISTANT_DIR || join(ROOT, 'assistant'),
+}
+
+export const FILES = {
+  lidMap: join(DIRS.creds, 'lid-map.json'),
+  state: join(DATA, 'state.json'),
+  qrPng: join(DATA, 'qr.png'),
+  bridge: join(DATA, 'bridge.json'),
+}
+
+// The one person the assistant works for. Nobody else gets an answer.
+export const OWNER = digits(process.env.OWNER_NUMBER || process.env.ADMIN_NUMBER || String(process.env.ALLOWED_NUMBERS || '').split(',')[0])
+
+export const TIMEZONE = process.env.TIMEZONE || 'Asia/Karachi'
+export const PAIR_PHONE_NUMBER = digits(process.env.PAIR_PHONE_NUMBER)
+
+export const HELM = {
+  // A Helm account on the machine that runs the brain (see `helm agents`).
+  account: process.env.HELM_ACCOUNT || 'codex',
+  model: process.env.HELM_MODEL || '',
+  // Helm permission mode for the brain chat; empty keeps the account default.
+  mode: process.env.HELM_MODE || '',
+  title: process.env.HELM_TITLE || 'Sangi (WhatsApp)',
+  turnTimeoutMs: int('TURN_TIMEOUT_MS', 30 * 60_000),
+  pollMs: 1000,
+}
+
+export const LIMITS = {
+  maxText: 3900,
+  maxFile: 100 * 1024 * 1024,
+  maxImage: 16 * 1024 * 1024,
+  maxDocxChars: 12_000,
+  maxAttachBytes: 18 * 1024 * 1024,
+  // Messages to anyone other than the owner.
+  sendBurst: int('SEND_BURST_MAX', 10),
+  sendPerHour: int('SEND_PER_HOUR_MAX', 30),
+  sendPerTargetHour: int('SEND_PER_TARGET_HOUR_MAX', 15),
+  sendGapMs: 1500,
 }
 
 export const TIMING = {
+  burstQuietMs: 1200,
+  burstMaxWaitMs: 4000,
+  approvalTtlMs: 60 * 60_000,
+  routineTickMs: 15_000,
+  offlineMaxAgeMs: 10 * 60_000,
   reconnectBaseMs: 1000,
   reconnectMaxMs: 60_000,
   outboxRetryMs: 60_000,
-  outboxMaxAgeMs: 6 * 60 * 60 * 1000,
+  outboxMaxAgeMs: 6 * 60 * 60_000,
 }
