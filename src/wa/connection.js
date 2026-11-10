@@ -77,7 +77,13 @@ async function connect() {
     browser: ['Mac OS', 'Chrome', '14.4.1'],
     shouldIgnoreJid,
     maxMsgRetryCount: 2,
-    retryRequestDelayMs: 2000,
+    // Most messages from the owner fail the first read (the library mixes up
+    // the two kinds of WhatsApp address), so the bot asks the sender again.
+    // The library waits 5 s before that first ask, to ask the phone for a copy
+    // first. Skip that wait: the "already asked" cache below makes it ask the
+    // sender at once. Then wait only 0.25 s before the second ask.
+    placeholderResendCache: { get: () => true, set: () => {}, del: () => {}, flushAll: () => {} },
+    retryRequestDelayMs: 250,
     defaultQueryTimeoutMs: 90_000,
     keepAliveIntervalMs: 25_000,
     connectTimeoutMs: 45_000,
