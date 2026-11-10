@@ -1,35 +1,26 @@
 {
-  "name": "whatsapp-agent",
-  "version": "1.0.0",
+  "name": "sangi",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Personal AI assistant over WhatsApp (Baileys + opencode serve)",
+  "description": "Personal assistant on WhatsApp, powered by a Helm chat",
   "main": "src/index.js",
   "engines": {
-    "node": "^22.21.0 || >=24.5.0"
+    "node": ">=22"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env scripts/start.js",
-    "start:bot": "node --env-file-if-exists=.env src/index.js",
-    "setup": "bash scripts/setup.sh",
-    "brain": "opencode serve --port 4096 --hostname 127.0.0.1",
-    "check": "npm run test:syntax && npm test",
+    "start": "node --env-file-if-exists=.env src/index.js",
     "test": "node --test test/*.test.js",
-    "test:access": "node --test test/access.test.js",
-    "test:syntax": "node scripts/check-syntax.js",
-    "sessions:compact": "node --env-file-if-exists=.env scripts/compact-all.js",
-    "backup": "bash scripts/backup-docs.sh"
+    "check": "node scripts/check.js && npm test"
   },
   "dependencies": {
-    "@breezystack/lamejs": "^1.2.7",
-    "@opencode-ai/plugin": "1.18.24",
     "@whiskeysockets/baileys": "^6.7.21",
-    "lamejs": "^1.2.1",
-    "link-preview-js": "^3.2.0",
     "mammoth": "^1.12.1",
-    "playwright": "1.63.0",
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
     "sharp": "^0.35.3"
+  },
+  "bin": {
+    "sangi": "scripts/sangi.js"
   }
 }
