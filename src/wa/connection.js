@@ -77,12 +77,6 @@ async function connect() {
     browser: ['Mac OS', 'Chrome', '14.4.1'],
     shouldIgnoreJid,
     maxMsgRetryCount: 2,
-    // Most messages from the owner fail the first read (the library mixes up
-    // the two kinds of WhatsApp address), so the bot asks the sender again.
-    // The library waits 5 s before that first ask, to ask the phone for a copy
-    // first. Skip that wait: the "already asked" cache below makes it ask the
-    // sender at once. Then wait only 0.25 s before the second ask.
-    placeholderResendCache: { get: () => true, set: () => {}, del: () => {}, flushAll: () => {} },
     retryRequestDelayMs: 250,
     defaultQueryTimeoutMs: 90_000,
     keepAliveIntervalMs: 25_000,
@@ -94,10 +88,16 @@ async function connect() {
   setSocket(sock)
 
   sock.ev.on('creds.update', saveCreds)
-  sock.ev.on('chats.phoneNumberShare', ({ lid, jid }) => contacts.remember(lid, jid))
-  sock.ev.on('contacts.upsert', (list) => {
-    for (const c of list || []) if (c?.id && (c.name || c.notify)) contacts.rememberName(c.id, c.name || c.notify)
-  })
+  // The library tells us which @lid id belongs to which phone number.
+  sock.ev.on('lid-mapping.update', ({ lid, pn }) => { if (lid && pn) contacts.remember(lid, pn) })
+  const learn = (list) => {
+    for (const c of list || []) {
+      if (c?.lid && c.phoneNumber) contacts.remember(c.lid, c.phoneNumber)
+      if (c?.id && (c.name || c.notify)) contacts.rememberName(c.id, c.name || c.notify)
+    }
+  }
+  sock.ev.on('contacts.upsert', learn)
+  sock.ev.on('contacts.update', learn)
 
   if (!state.creds.registered) requestPairingCode(sock)
 

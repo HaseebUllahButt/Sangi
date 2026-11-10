@@ -14,7 +14,7 @@
     "check": "node scripts/check.js && npm test"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.21",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
     "mammoth": "^1.12.1",
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
