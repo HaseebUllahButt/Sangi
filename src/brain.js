@@ -1,4 +1,5 @@
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { HELM, DIRS } from './config.js'
 import { state, save } from './state.js'
 import * as helm from './helm.js'
@@ -32,7 +33,7 @@ export async function chatId() {
       cwd: DIRS.assistant, account: HELM.account, model: HELM.model, effort: HELM.effort, mode: HELM.mode, title: HELM.title,
     })
     if (HELM.hide) await helm.archive(session.id).catch((err) => log('could not hide the chat:', err.message))
-    state.brain = { sessionId: session.id, account: HELM.account, startedAt: Date.now() }
+    state.brain = { sessionId: session.id, account: HELM.account, startedAt: Date.now(), primed: false }
     await save()
     log('started brain chat', session.id, 'on account', HELM.account)
     return session.id
@@ -50,8 +51,19 @@ export async function fresh() {
 // Sends one message and waits for the whole answer.
 //   onPending(request) is called once for each approval the agent asks for.
 //   signal stops the turn in Helm when aborted.
+// The first message of a chat carries the memory notes, so the agent does
+// not spend a step reading the file before it can answer.
+async function withMemory(text) {
+  if (!state.brain || state.brain.primed !== false) return text
+  state.brain.primed = true
+  await save()
+  const notes = (await readFile(join(DIRS.assistant, 'MEMORY.md'), 'utf8').catch(() => '')).trim()
+  return `${text}\n\n[Your memory notes (MEMORY.md), for this whole chat]\n${notes || '(empty)'}`
+}
+
 export async function ask(text, { attachments = [], signal, onPending = () => {} } = {}) {
   const id = await chatId()
+  text = await withMemory(text)
   const { last } = await helm.session(id)
   const messageId = await helm.send(id, text, attachments)
   const watch = helm.watchTurn(id, messageId, last)
