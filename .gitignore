@@ -1,3 +1,6 @@
+# Bot state, downloads, workspace, browser profiles
+data/
+
 # Runtime secrets & session
 .env
 creds*/
@@ -28,3 +31,7 @@ __pycache__/
 .opencode/node_modules/
 .opencode/cache/
 image_gen/
+
+# The assistant's private notes about the owner
+assistant/*
+!assistant/AGENTS.md
