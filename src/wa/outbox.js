@@ -1,9 +1,9 @@
 import { readFile, writeFile, mkdir, unlink, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { DIRS, LIMITS, TIMING } from './config.js'
-import { sendMsg, sendText } from './messaging.js'
+import { DIRS, LIMITS, TIMING } from '../config.js'
+import { sendMsg, sendText } from './send.js'
 import { mimeFor } from './mime.js'
-import { log } from './log.js'
+import { log } from '../log.js'
 
 // Media is written to a durable record before it is sent, so a file is never
 // lost to a dropped connection — it is retried until it lands or expires.
@@ -57,25 +57,22 @@ async function trySend(rec) {
   return false
 }
 
+// Returns { ok, queued, reason } so the caller can tell the truth about it.
 export async function queueMedia(jid, path, name) {
   const info = await stat(path).catch(() => null)
-  // Both of these used to return silently: the agent believed it had delivered
-  // something while the user waited for a file that never arrived.
-  if (!info) {
-    log('media missing, skipping:', path)
-    await sendText(jid, `⚠️ I made ${name} but it went missing before I could send it.`).catch(() => {})
-    return
-  }
+  if (!info?.isFile()) return { ok: false, reason: `${name} does not exist` }
   if (info.size > LIMITS.maxFile) {
-    log('media too large:', name, info.size)
-    await sendText(jid, `⚠️ ${name} is too big to send (${Math.round(info.size / 1024 / 1024)} MB).`).catch(() => {})
-    return
+    return { ok: false, reason: `${name} is too big to send (${Math.round(info.size / 1024 / 1024)} MB)` }
   }
   await mkdir(DIRS.outbox, { recursive: true })
   const rec = { jid, path, name, mt: mimeFor(name), size: info.size, createdAt: Date.now() }
   const recPath = join(DIRS.outbox, `out-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`)
   await writeFile(recPath, JSON.stringify(rec))
-  if (await trySend(rec)) await unlink(recPath).catch(() => {})
+  if (await trySend(rec)) {
+    await unlink(recPath).catch(() => {})
+    return { ok: true }
+  }
+  return { ok: false, queued: true, reason: `${name} did not go through yet; it will retry for a few hours` }
 }
 
 let flushing = false
