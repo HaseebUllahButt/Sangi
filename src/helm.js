@@ -63,13 +63,13 @@ export async function accounts() {
   return (await rpc(M.AGENT_LIST, { models: false })).agents || []
 }
 
-export async function startChat({ cwd, account, model, mode, title }) {
+export async function startChat({ cwd, account, model, effort, mode, title }) {
   const M = await methods()
   const list = await accounts()
   const agent = list.find((a) => a.id === account)
   if (!agent) throw new Error(`no Helm account "${account}"; accounts here: ${list.map((a) => a.id).join(', ')}`)
   if (!agent.available) throw new Error(`Helm account "${account}" is not signed in`)
-  const { session } = await rpc(M.SESSION_START, { cwd, profileId: agent.id, model: model || undefined, mode: mode || undefined, title }, 60_000)
+  const { session } = await rpc(M.SESSION_START, { cwd, profileId: agent.id, model: model || undefined, effort: effort || undefined, mode: mode || undefined, title }, 60_000)
   return session
 }
 

@@ -28,7 +28,7 @@ export async function chatId() {
     if (id && await alive(id)) return id
     await mkdir(DIRS.assistant, { recursive: true })
     const session = await helm.startChat({
-      cwd: DIRS.assistant, account: HELM.account, model: HELM.model, mode: HELM.mode, title: HELM.title,
+      cwd: DIRS.assistant, account: HELM.account, model: HELM.model, effort: HELM.effort, mode: HELM.mode, title: HELM.title,
     })
     state.brain = { sessionId: session.id, account: HELM.account, startedAt: Date.now() }
     await save()
