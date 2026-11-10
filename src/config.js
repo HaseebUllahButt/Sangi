@@ -48,7 +48,7 @@ export const HELM = {
   // Keep the brain chat out of the Helm sidebar (it stays under Archived). HELM_HIDE=0 shows it.
   hide: process.env.HELM_HIDE !== '0',
   turnTimeoutMs: int('TURN_TIMEOUT_MS', 30 * 60_000),
-  pollMs: 1000,
+  pollMs: 300,
 }
 
 export const LIMITS = {
@@ -65,8 +65,8 @@ export const LIMITS = {
 }
 
 export const TIMING = {
-  burstQuietMs: 1200,
-  burstMaxWaitMs: 4000,
+  burstQuietMs: 700,
+  burstMaxWaitMs: 3000,
   approvalTtlMs: 60 * 60_000,
   routineTickMs: 15_000,
   offlineMaxAgeMs: 10 * 60_000,

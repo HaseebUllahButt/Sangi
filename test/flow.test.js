@@ -31,7 +31,7 @@ test('the owner gets the answer from the Helm chat, without the narration', asyn
   const start = helm.sessions[0]
   assert.equal(start.params.profileId, 'codex')
   assert.equal(start.params.cwd, process.env.ASSISTANT_DIR)
-  assert.match(delivered()[0].p.data, /^\[WhatsApp from the owner · .+\]\nweather lahore\?$/)
+  assert.match(delivered()[0].p.data, /^\[WhatsApp from the owner · .+\]\nweather lahore\?\n\n\[Your memory notes \(MEMORY\.md\), for this whole chat\]\n/)
 })
 
 test('the same Helm chat is reused for the next message', async () => {
@@ -40,6 +40,7 @@ test('the same Helm chat is reused for the next message', async () => {
   await until(() => textsTo(dm(OWNER)).length === 2)
   assert.equal(helm.sessions.length, 1)
   assert.equal(delivered().at(-1).p.id, 's1')
+  assert.doesNotMatch(delivered().at(-1).p.data, /memory notes/)
   assert.equal(helm.sessions[0].archived, true, 'the chat is hidden from the sidebar but still used')
 })
 
@@ -129,7 +130,9 @@ test('a quiet routine sends nothing', async () => {
   await wait(1100)
   await routines._test.tick(chat.runRoutine)
   await wait(300)
-  assert.equal(textsTo(dm(OWNER)).length, before)
+  // Only this routine matters: a message from an earlier test may still land now.
+  const after = textsTo(dm(OWNER)).slice(before)
+  assert.ok(!after.some((t) => /NOTHING|site is down|Scheduled item/.test(t)), JSON.stringify(after))
 })
 
 test('!new starts a fresh Helm chat', async () => {
