@@ -1,78 +1,94 @@
-// A short quiet window lets people text in fragments. One active run owns each
-// conversation; only adjacent messages with identical authority can combine.
-export function createInbox({ run, cancel = async () => {}, report = () => {},
-  debounceMs = 600, maxWaitMs = 2000, maxBatch = 8, now = Date.now } = {}) {
-  const chats = new Map()
-  function stateFor(key) {
-    if (!chats.has(key)) chats.set(key, { pending: [], active: null, timer: null, stopping: null })
-    return chats.get(key)
+import { TIMING } from './config.js'
+
+// One line per conversation. Messages that arrive close together from the
+// same person become one request ("get assignments" + "only overdue").
+// While a request runs, new messages wait and go together in the next one.
+// "status" and "stop" never wait in line.
+
+export function createInbox({ run, cancel, report = () => {} }) {
+  const lines = new Map() // key -> line
+
+  function line(key) {
+    if (!lines.has(key)) lines.set(key, { busy: null, waiting: [], timer: null, firstAt: 0 })
+    return lines.get(key)
   }
-  function batchOf(state) {
-    const first = state.pending[0]
-    if (!first) return []
-    const batch = [first]
-    if (first.mergeable) {
-      for (const next of state.pending.slice(1)) {
-        if (!next.mergeable || next.group !== first.group || next.owner !== first.owner || batch.length >= maxBatch) break
-        batch.push(next)
-      }
+
+  function nextBatch(l) {
+    if (!l.waiting.length) return []
+    const first = l.waiting[0]
+    let n = 1
+    while (n < l.waiting.length && n < 8 && l.waiting[n].sender === first.sender && !l.waiting[n].alone && !first.alone) n++
+    return l.waiting.splice(0, n)
+  }
+
+  async function pump(key) {
+    const l = line(key)
+    if (l.busy || !l.waiting.length) return
+    clearTimeout(l.timer)
+    l.timer = null
+    const batch = nextBatch(l)
+    const controller = new AbortController()
+    l.busy = { batch, controller, startedAt: Date.now(), sender: batch[0].sender }
+    try {
+      await run(key, batch, controller.signal)
+    } catch (err) {
+      if (!controller.signal.aborted) report(err)
+    } finally {
+      l.busy = null
+      if (l.waiting.length) schedule(key, 0)
+      else if (!l.timer) lines.delete(key)
     }
-    return batch
   }
-  function drain(key, state) {
-    if (state.active || state.stopping) return
-    clearTimeout(state.timer)
-    state.timer = null
-    const batch = batchOf(state)
-    if (!batch.length) { chats.delete(key); return }
-    const first = batch[0]
-    const deadline = first.mergeable
-      ? Math.min(batch.at(-1).at + debounceMs, first.at + maxWaitMs) : now()
-    if (deadline > now()) {
-      state.timer = setTimeout(() => drain(key, state), deadline - now())
-      return
-    }
-    state.pending.splice(0, batch.length)
-    const active = { owner: first.owner, startedAt: now(), controller: new AbortController() }
-    state.active = active
-    Promise.resolve().then(() => run(batch.map(entry => entry.item), {
-      key, owner: active.owner, signal: active.controller.signal,
-    })).catch(error => { if (!active.controller.signal.aborted) report(error) }).finally(async () => {
-      if (state.stopping) await state.stopping.catch(() => {})
-      if (state.active === active) state.active = null
-      drain(key, state)
-    })
+
+  function schedule(key, delay) {
+    const l = line(key)
+    clearTimeout(l.timer)
+    l.timer = setTimeout(() => { l.timer = null; pump(key) }, delay)
+    l.timer.unref?.()
   }
+
   return {
-    push(key, item, { owner, group = owner, mergeable = true } = {}) {
-      const state = stateFor(key)
-      state.pending.push({ item, owner, group, mergeable, at: now() })
-      drain(key, state)
+    // item = { sender, alone?, ...anything the runner needs }
+    push(key, item) {
+      const l = line(key)
+      if (!l.waiting.length) l.firstAt = Date.now()
+      l.waiting.push(item)
+      if (l.busy) return
+      const waited = Date.now() - l.firstAt
+      schedule(key, item.alone ? 0 : Math.max(0, Math.min(TIMING.burstQuietMs, TIMING.burstMaxWaitMs - waited)))
     },
-    status(key, owner) {
-      const state = chats.get(key)
-      if (!state) return null
-      const active = state.active?.owner === owner ? state.active : null
-      const queued = state.pending.filter(entry => entry.owner === owner).length
-      return active || queued ? { running: Boolean(active), elapsedMs: active ? now() - active.startedAt : 0, queued } : null
-    },
-    async stop(key, owner) {
-      const state = chats.get(key)
-      if (!state) return { running: false, queued: 0 }
-      const queued = state.pending.filter(entry => entry.owner === owner).length
-      state.pending = state.pending.filter(entry => entry.owner !== owner)
-      const active = state.active?.owner === owner ? state.active : null
-      if (!active) { drain(key, state); return { running: false, queued } }
-      // Hold the queue until the server confirms its abort. Otherwise that
-      // abort could race the next request and stop the wrong generation.
-      if (state.stopping) { await state.stopping; return { running: true, queued } }
-      const stopping = (async () => cancel(key, owner))()
-      state.stopping = stopping
-      active.controller.abort()
-      try { await stopping } finally {
-        if (state.stopping === stopping) state.stopping = null
+
+    status(key, sender) {
+      const l = lines.get(key)
+      if (!l?.busy) return { busy: false, waiting: l?.waiting.length || 0 }
+      return {
+        busy: true,
+        mine: l.busy.sender === sender,
+        seconds: Math.round((Date.now() - l.busy.startedAt) / 1000),
+        waiting: l.waiting.length,
       }
-      return { running: true, queued }
+    },
+
+    // Stops this sender's running request and drops their waiting messages.
+    // Another person's work in the same group is left alone (unless force).
+    async stop(key, sender, { force = false } = {}) {
+      const l = lines.get(key)
+      if (!l) return { stopped: false, dropped: 0 }
+      const drop = l.waiting.filter((w) => force || w.sender === sender)
+      l.waiting = l.waiting.filter((w) => !drop.includes(w))
+      for (const w of drop) w.onDrop?.()
+      const dropped = drop.length
+      let stopped = false
+      if (l.busy && (force || l.busy.sender === sender)) {
+        l.busy.controller.abort()
+        stopped = true
+        await cancel(key).catch(() => {})
+      }
+      return { stopped, dropped }
+    },
+
+    busy(key) {
+      return Boolean(lines.get(key)?.busy)
     },
   }
 }
