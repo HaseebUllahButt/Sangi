@@ -1,0 +1,147 @@
+import { OWNER, STRANGER, fakeSocket, fakeHelmInstall, fakeBrain, textMsg, until, wait } from './helpers.js'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+fakeHelmInstall()
+let plan = async () => ({ items: [['text', 'ok']] })
+const helm = fakeBrain((text, p) => plan(text, p))
+
+const { setSocket } = await import('../src/wa/context.js')
+const identity = await import('../src/wa/identity.js')
+const stateStore = await import('../src/state.js')
+const tools = await import('../src/tools.js')
+const routines = await import('../src/routines.js')
+const chat = await import('../src/chat.js')
+
+const sock = fakeSocket()
+setSocket(sock)
+identity.adoptSocketUser(sock.user)
+await stateStore.load()
+
+const dm = (n) => `${n}@s.whatsapp.net`
+const textsTo = (jid) => sock.sent.filter((s) => s.jid === jid && s.text).map((s) => s.text)
+const send = (m) => chat.onMessages({ type: 'notify', messages: [m] })
+const delivered = () => helm.calls.filter((c) => c.method === 'session.deliver')
+
+test('the owner gets the answer from the Helm chat, without the narration', async () => {
+  plan = async () => ({ items: [['text', 'let me check'], ['command'], ['text', 'Lahore is 24C.']] })
+  await send(textMsg({ from: OWNER, text: 'weather lahore?' }))
+  await until(() => textsTo(dm(OWNER)).length === 1)
+  assert.deepEqual(textsTo(dm(OWNER)), ['Lahore is 24C.'])
+  const start = helm.sessions[0]
+  assert.equal(start.params.profileId, 'codex')
+  assert.equal(start.params.cwd, process.env.ASSISTANT_DIR)
+  assert.match(delivered()[0].p.data, /^\[WhatsApp from the owner · .+\]\nweather lahore\?$/)
+})
+
+test('the same Helm chat is reused for the next message', async () => {
+  plan = async () => ({ items: [['text', 'yes']] })
+  await send(textMsg({ from: OWNER, text: 'and tomorrow?' }))
+  await until(() => textsTo(dm(OWNER)).length === 2)
+  assert.equal(helm.sessions.length, 1)
+  assert.equal(delivered().at(-1).p.id, 's1')
+})
+
+test('quick messages in a row go as one', async () => {
+  const before = delivered().length
+  plan = async () => ({ items: [['text', 'one answer']] })
+  await send(textMsg({ from: OWNER, text: 'get assignments' }))
+  await send(textMsg({ from: OWNER, text: 'only overdue' }))
+  await until(() => textsTo(dm(OWNER)).includes('one answer'))
+  assert.equal(delivered().length, before + 1)
+  assert.match(delivered().at(-1).p.data, /get assignments\nonly overdue/)
+})
+
+test('anyone else gets nothing', async () => {
+  const before = delivered().length
+  await send(textMsg({ from: STRANGER, text: 'hello?' }))
+  await send(textMsg({ from: OWNER, group: '120363000000000001@g.us', text: 'Sangi hi' }))
+  await wait(1500)
+  assert.equal(delivered().length, before)
+  assert.deepEqual(textsTo(dm(STRANGER)), [])
+})
+
+test('status and stop work while the brain is busy', async () => {
+  let release
+  plan = async () => ({ items: [['text', 'late answer']], hang: (r) => { release = r } })
+  await send(textMsg({ from: OWNER, text: 'do a long thing' }))
+  await until(() => release)
+  await send(textMsg({ from: OWNER, text: 'still working?' }))
+  await until(() => textsTo(dm(OWNER)).some((t) => t.startsWith('Working on it')))
+  await send(textMsg({ from: OWNER, text: 'stop' }))
+  await until(() => textsTo(dm(OWNER)).includes('Stopped.'))
+  assert.ok(helm.calls.some((c) => c.method === 'session.interrupt'))
+  release()
+  await wait(300)
+  assert.ok(!textsTo(dm(OWNER)).includes('late answer'))
+})
+
+test('a Helm approval question reaches WhatsApp and "yes" answers it', async () => {
+  plan = async () => ({
+    pending: [{ requestId: 'r1', title: 'Run rm -rf build', options: [{ id: 'deny', role: 'deny' }, { id: 'allow', role: 'allow' }] }],
+    items: [['command'], ['text', 'Cleaned the build folder.']],
+  })
+  await send(textMsg({ from: OWNER, text: 'clean the build' }))
+  await until(() => textsTo(dm(OWNER)).some((t) => t.includes('Run rm -rf build')))
+  await send(textMsg({ from: OWNER, text: 'yes' }))
+  await until(() => textsTo(dm(OWNER)).includes('Cleaned the build folder.'))
+  assert.deepEqual(helm.answered, { id: 's1', requestId: 'r1', decision: { option: 'allow' } })
+})
+
+test('the brain asks to message someone: nothing goes out before yes, and they can say stop', async () => {
+  const target = '923111111111'
+  plan = async () => {
+    const out = await tools.run('send', { to: target, texts: ['one', 'two', 'three', 'four', 'five'] })
+    assert.match(out, /Waiting for the owner's yes/)
+    return { items: [['command'], ['text', 'Ready when you say yes.']] }
+  }
+  await send(textMsg({ from: OWNER, text: 'text 923111111111 five lines' }))
+  await until(() => textsTo(dm(OWNER)).some((t) => /Reply \*yes\* to go ahead/.test(t)))
+  const owner = textsTo(dm(OWNER))
+  assert.ok(owner.indexOf('Ready when you say yes.') < owner.findIndex((t) => /Reply \*yes\* to go ahead/.test(t)), 'answer first, question last')
+  assert.deepEqual(textsTo(dm(target)), [])
+  send(textMsg({ from: OWNER, text: 'yes' }))
+  await until(() => textsTo(dm(target)).length >= 1)
+  await send(textMsg({ from: target, text: 'STOPPP' }))
+  await until(() => textsTo(dm(OWNER)).some((t) => /said stop/.test(t)), 15000)
+  assert.ok(textsTo(dm(target)).filter((t) => t !== 'Okay, stopped.').length < 5)
+})
+
+test('reminders and scheduled tasks reach the owner', async () => {
+  const out = await tools.run('schedule', { kind: 'reminder', when: '+1', text: 'drink water' })
+  assert.match(out, /Scheduled #\d+/)
+  plan = async (text) => {
+    assert.match(text, /^\[Scheduled task #\d+/)
+    return { items: [['command'], ['text', 'Gold is up 2% today.']] }
+  }
+  await tools.run('schedule', { kind: 'task', when: '+1', text: 'check gold price' })
+  await wait(1100)
+  await routines._test.tick(chat.runRoutine)
+  await until(() => textsTo(dm(OWNER)).includes('Reminder: drink water') && textsTo(dm(OWNER)).includes('Gold is up 2% today.'))
+  assert.match(await tools.run('routines', {}), /Nothing scheduled|#/)
+})
+
+test('a quiet routine sends nothing', async () => {
+  plan = async () => ({ items: [['text', 'NOTHING']] })
+  const before = textsTo(dm(OWNER)).length
+  await tools.run('schedule', { kind: 'task', when: '+1', text: 'tell me only if the site is down' })
+  await wait(1100)
+  await routines._test.tick(chat.runRoutine)
+  await wait(300)
+  assert.equal(textsTo(dm(OWNER)).length, before)
+})
+
+test('!new starts a fresh Helm chat', async () => {
+  await send(textMsg({ from: OWNER, text: '!new' }))
+  await until(() => textsTo(dm(OWNER)).some((t) => t.startsWith('Fresh start')))
+  plan = async () => ({ items: [['text', 'hi again']] })
+  await send(textMsg({ from: OWNER, text: 'hi' }))
+  await until(() => textsTo(dm(OWNER)).includes('hi again'))
+  assert.equal(helm.sessions.length, 2)
+})
+
+test('a failed turn says so plainly', async () => {
+  plan = async () => ({ items: [], status: 'error', error: 'usage limit reached' })
+  await send(textMsg({ from: OWNER, text: 'anything' }))
+  await until(() => textsTo(dm(OWNER)).some((t) => /out of quota/.test(t)))
+})
