@@ -252,6 +252,9 @@ export async function handle(msg) {
     if (stopped || dropped) return sendText(tools.ownerChat(), 'Stopped.')
   }
 
+  // Show at once that the message arrived: blue ticks and "typing...".
+  markRead(msg.key)
+  presence(tools.ownerChat(), 'composing')
   inbox.push(KEY, { sender: OWNER, msg })
 }
 

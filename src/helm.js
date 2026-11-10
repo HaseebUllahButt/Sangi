@@ -48,10 +48,22 @@ async function target() {
   return { net, env: hit.id, name: hit.name }
 }
 
-export async function rpc(method, params = {}, timeout = 25_000) {
+// A short hiccup on the way to Helm (the local hub busy for a moment) must not
+// fail the owner's message. Calls that never reached Helm's answer are tried
+// again; starting a chat is not, because that could start two.
+const NO_RETRY = new Set(['session.start'])
+
+export async function rpc(method, params = {}, timeout = 25_000, { tries = 4 } = {}) {
   const { hubRpc } = await load()
   const { net, env } = await target()
-  return hubRpc(net, env, method, params, { timeout, budget: timeout })
+  for (let n = 1; ; n++) {
+    try {
+      return await hubRpc(net, env, method, params, { timeout, budget: timeout })
+    } catch (err) {
+      if (err.rpc || n >= tries || NO_RETRY.has(method)) throw err
+      await new Promise((resolve) => setTimeout(resolve, 1000 * n))
+    }
+  }
 }
 
 export async function methods() {
