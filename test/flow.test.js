@@ -1,8 +1,26 @@
 import { OWNER, STRANGER, fakeSocket, fakeHelmInstall, fakeBrain, textMsg, until, wait } from './helpers.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 fakeHelmInstall()
+
+// A fake yt-dlp: writes "Test Song.mp3" where -o points, or fails like a
+// private video when the link says so.
+const fakeYtdlp = join(mkdtempSync(join(tmpdir(), 'sangi-ytdlp-')), 'yt-dlp')
+writeFileSync(fakeYtdlp, `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path')
+const a = process.argv.slice(2)
+if (a.includes('-U')) process.exit(0)
+const url = a.at(-1)
+if (/PRIVATEVIDx/.test(url)) { console.error('ERROR: [youtube] PRIVATEVIDx: Private video. Sign in if you have access'); process.exit(1) }
+const out = a[a.indexOf('-o') + 1]
+fs.writeFileSync(path.join(path.dirname(out), 'Test Song.mp3'), 'ID3 fake audio')
+`)
+chmodSync(fakeYtdlp, 0o755)
+process.env.YTDLP_BIN = fakeYtdlp
 let plan = async () => ({ items: [['text', 'ok']] })
 const helm = fakeBrain((text, p) => plan(text, p))
 
@@ -148,4 +166,20 @@ test('a failed turn says so plainly', async () => {
   plan = async () => ({ items: [], status: 'error', error: 'usage limit reached' })
   await send(textMsg({ from: OWNER, text: 'anything' }))
   await until(() => textsTo(dm(OWNER)).some((t) => /out of quota/.test(t)))
+})
+
+test('a YouTube link comes back as an MP3 file, without the brain', async () => {
+  const before = delivered().length
+  await send(textMsg({ from: OWNER, text: 'https://youtu.be/dQw4w9WgXcQ?si=abc mp3' }))
+  await until(() => sock.sent.some((s) => s.jid === dm(OWNER) && s.document))
+  const doc = sock.sent.find((s) => s.jid === dm(OWNER) && s.document)
+  assert.equal(doc.fileName, 'Test Song.mp3')
+  assert.equal(doc.mimetype, 'audio/mpeg')
+  await until(() => sock.sent.some((s) => s.react?.text === '✅'))
+  assert.equal(delivered().length, before, 'the brain did not get the link')
+})
+
+test('a failed MP3 says why', async () => {
+  await send(textMsg({ from: OWNER, text: 'https://www.youtube.com/watch?v=PRIVATEVIDx' }))
+  await until(() => textsTo(dm(OWNER)).some((t) => /^No MP3: that video is private/.test(t)))
 })

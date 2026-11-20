@@ -51,6 +51,15 @@ export const HELM = {
   pollMs: 300,
 }
 
+// YouTube to MP3 (src/youtube.js). Some servers are blocked by YouTube; set
+// YTDLP_PROXY (for example socks5://127.0.0.1:40000) to go through a proxy.
+export const YTDLP = {
+  bin: process.env.YTDLP_BIN || 'yt-dlp',
+  proxy: process.env.YTDLP_PROXY || '',
+  quality: process.env.YTDLP_QUALITY || '160K',
+  timeoutMs: int('YTDLP_TIMEOUT_MS', 10 * 60_000),
+}
+
 export const LIMITS = {
   maxText: 3900,
   maxFile: 100 * 1024 * 1024,

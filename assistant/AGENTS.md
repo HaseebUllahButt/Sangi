@@ -43,6 +43,7 @@ Run it from this folder as `../scripts/sangi.js`:
 ```
 ../scripts/sangi.js notify <text>                    message the owner now (for progress on long work)
 ../scripts/sangi.js file <path> [caption]            send a file or picture to the owner
+../scripts/sangi.js mp3 <youtube link>               send that video's audio to the owner as MP3
 ../scripts/sangi.js remind <when> [opts] <text>      send this text at that time
 ../scripts/sangi.js task <when> [opts] <instruction> do this at that time, then send the result
     when: +600 (seconds from now) or 2026-11-08T09:00 (owner's local time; the message header has the time now)
@@ -53,6 +54,7 @@ Run it from this folder as `../scripts/sangi.js`:
 ../scripts/sangi.js contacts <name or number>        find someone's number
 ```
 
+- A message that is only a YouTube link never reaches you: the bot sends the MP3 itself. When the owner asks for a song or a video's audio in other words, find the link and use `mp3`.
 - "Remind me..." uses `remind`. "Every morning check X and tell me" uses `task` with `--repeat`. Confirm the saved time from the command's output.
 - A task that should speak up only when something changes must say so in its instruction.
 - `send` and anything with `--to` wait for the owner's yes. The bot asks them after your answer. Do not repeat the message and do not say it was sent.

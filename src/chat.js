@@ -8,7 +8,9 @@ import * as tools from './tools.js'
 import { createInbox } from './inbox.js'
 import { nowText, localText } from './time.js'
 import { parse, content } from './wa/incoming.js'
-import { sendText, presence, markRead } from './wa/send.js'
+import { sendText, presence, markRead, react } from './wa/send.js'
+import { queueMedia } from './wa/outbox.js'
+import * as youtube from './youtube.js'
 import { sameNumber } from './wa/jid.js'
 import { mimeFor } from './wa/mime.js'
 import { scoped } from './log.js'
@@ -33,6 +35,7 @@ const HELP = `Just text me. Quick controls:
 status - what I am doing
 stop - stop it
 !new - start a fresh conversation
+a YouTube link - I send you the MP3
 !show / !hide - show or hide my chat in the Helm sidebar (now {chat})
 !approval on|off - ask before I message anyone for you (now ${'{approval}'})`
 
@@ -220,6 +223,26 @@ async function statusText() {
   return line
 }
 
+// ---- YouTube to MP3 --------------------------------------------------------------
+
+// Runs beside the brain, so a download never blocks the chat.
+async function sendMp3(msg, url) {
+  const chat = tools.ownerChat()
+  markRead(msg.key)
+  await react(msg.key, '⏳')
+  try {
+    const { file, name, folder } = await youtube.toMp3(url)
+    const result = await queueMedia(chat, file, name)
+    if (result.ok) youtube.cleanup(folder)
+    await react(msg.key, result.ok ? '✅' : '')
+    if (!result.ok) await sendText(chat, result.queued ? 'The MP3 is ready but WhatsApp did not take it yet. I keep trying.' : `Could not send the MP3: ${result.reason}.`)
+  } catch (err) {
+    log('mp3 failed:', url, err.message)
+    await react(msg.key, '')
+    await sendText(chat, `No MP3: ${err.message}.`).catch(() => {})
+  }
+}
+
 // ---- intake ---------------------------------------------------------------------
 
 export async function onMessages({ messages, type }) {
@@ -250,6 +273,12 @@ export async function handle(msg) {
   if (await settleHelmAsk(msg.text)) return
   const decided = outgoing.decision(tools.ownerChat(), msg.text)
   if (decided) return settleApproval(decided)
+
+  const link = youtube.audioRequest(msg.text)
+  if (link) {
+    sendMp3(msg, link).catch((err) => log('mp3 error:', err.message))
+    return
+  }
 
   const s = inbox.status(KEY, OWNER)
   if (STATUS.test(msg.text) && (s.busy || /status/i.test(msg.text))) return sendText(tools.ownerChat(), await statusText())
