@@ -33,6 +33,7 @@ const HELP = `Just text me. Quick controls:
 status - what I am doing
 stop - stop it
 !new - start a fresh conversation
+!show / !hide - show or hide my chat in the Helm sidebar (now {chat})
 !approval on|off - ask before I message anyone for you (now ${'{approval}'})`
 
 export function failureText(err) {
@@ -180,7 +181,7 @@ async function command(msg) {
   const arg = rest.join(' ').toLowerCase()
   const reply = (text) => sendText(tools.ownerChat(), text)
   switch ((name || '').toLowerCase()) {
-    case 'help': return reply(HELP.replace('{approval}', state.settings.approveSends ? 'on' : 'off'))
+    case 'help': return reply(HELP.replace('{approval}', state.settings.approveSends ? 'on' : 'off').replace('{chat}', brain.visible() ? 'shown' : 'hidden'))
     case 'status': return reply(await statusText())
     case 'stop': {
       const { stopped, dropped } = await inbox.stop(KEY, OWNER, { force: true })
@@ -190,6 +191,11 @@ async function command(msg) {
       await inbox.stop(KEY, OWNER, { force: true })
       await brain.fresh()
       return reply('Fresh start. The next message opens a new chat in Helm. What I keep in my memory file stays.')
+    }
+    case 'show': case 'hide': {
+      const id = await brain.setVisible(name.toLowerCase() === 'show')
+      if (brain.visible()) return reply(id ? 'My chat is in your Helm sidebar now: "Sangi (WhatsApp)" on the VM. You can work in it there too.' : 'Done. My next chat will show in your Helm sidebar.')
+      return reply('My chat is hidden from the Helm sidebar now. It still works, and it stays under Archived.')
     }
     case 'approval': {
       if (!/^(on|off)$/.test(arg)) return reply(`Asking before I message anyone is ${state.settings.approveSends ? 'on' : 'off'}. Use !approval on or !approval off.`)

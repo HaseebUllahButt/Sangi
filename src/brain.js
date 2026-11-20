@@ -32,13 +32,28 @@ export async function chatId() {
     const session = await helm.startChat({
       cwd: DIRS.assistant, account: HELM.account, model: HELM.model, effort: HELM.effort, mode: HELM.mode, title: HELM.title,
     })
-    if (HELM.hide) await helm.archive(session.id).catch((err) => log('could not hide the chat:', err.message))
+    if (!visible()) await helm.archive(session.id).catch((err) => log('could not hide the chat:', err.message))
     state.brain = { sessionId: session.id, account: HELM.account, startedAt: Date.now(), primed: false }
     await save()
     log('started brain chat', session.id, 'on account', HELM.account)
     return session.id
   })()
   try { return await starting } finally { starting = null }
+}
+
+// Shows the brain chat in the Helm sidebar or hides it (it stays under
+// Archived and keeps working). The owner's choice (!show / !hide) wins over
+// the HELM_HIDE setting, and new chats follow it too.
+export function visible() {
+  return state.settings.showChat ?? !HELM.hide
+}
+
+export async function setVisible(show) {
+  state.settings.showChat = Boolean(show)
+  await save()
+  const id = state.brain?.sessionId
+  if (id && await alive(id)) await helm.archive(id, !show)
+  return id
 }
 
 // Forget the chat: the next message starts a fresh one. The old chat stays in
