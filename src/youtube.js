@@ -4,8 +4,7 @@ import { join } from 'node:path'
 import { DIRS, LIMITS, YTDLP } from './config.js'
 import { scoped } from './log.js'
 
-// YouTube link in, MP3 file out, with yt-dlp. The owner pastes a link on
-// WhatsApp and gets the audio back without waiting for the brain.
+// YouTube link in, best available audio out, without re-encoding.
 
 const log = scoped('youtube')
 
@@ -54,7 +53,7 @@ async function download(url, folder, proxy = YTDLP.proxy) {
     '--js-runtimes', `node:${process.execPath}`,
     '--no-playlist', '--no-progress', '--no-warnings',
     '--match-filter', '!is_live',
-    '-x', '--audio-format', 'mp3', '--audio-quality', YTDLP.quality,
+    '-f', 'bestaudio/best', '-x', '--audio-format', 'best',
     '--embed-metadata', '--write-info-json', '--write-thumbnail',
     '-o', join(folder, '%(title).90B.%(ext)s'),
   ]
@@ -77,7 +76,7 @@ function withName(proxy, name) {
 
 let chain = Promise.resolve()
 
-// Downloads one link as MP3. Returns { file, name } or throws with a short,
+// Downloads one link as source-quality audio. Returns { file, name } or throws with a short,
 // plain reason. One download runs at a time.
 export function toMp3(url) {
   const job = chain.then(() => run(url))
@@ -122,7 +121,7 @@ async function run(url) {
     log('update:', (u.out || u.err).trim().split('\n').pop())
     r = await download(url, folder)
   }
-  const name = (await readdir(folder).catch(() => [])).find((f) => f.endsWith('.mp3'))
+  const name = (await readdir(folder).catch(() => [])).find((f) => /\.(mp3|m4a|opus|ogg|webm|aac|wav|flac)$/i.test(f))
   if (!r.ok || !name) {
     await rm(folder, { recursive: true, force: true })
     if (r.ok) throw new Error('that video has no audio I could get')
@@ -139,7 +138,7 @@ async function run(url) {
   const { size } = await stat(file)
   if (size > LIMITS.maxFile) {
     await rm(folder, { recursive: true, force: true })
-    throw new Error(`the MP3 is ${Math.round(size / 1024 / 1024)} MB, too big for WhatsApp`)
+    throw new Error(`the audio is ${Math.round(size / 1024 / 1024)} MB, too big for WhatsApp`)
   }
   return { file, name, folder }
 }

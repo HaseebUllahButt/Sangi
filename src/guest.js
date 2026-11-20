@@ -23,7 +23,7 @@ You have no access to other people's data, devices or private accounts. Never cl
 const definitions = [
   ['web_search', 'Search the web for current information and return titles, snippets and links.', { query: { type: 'string' } }, ['query']],
   ['song_search', 'Find matching YouTube songs. Pick the right title and artist before sending.', { query: { type: 'string' } }, ['query']],
-  ['send_song', 'Download a selected YouTube song and send it to this chat.', { url: { type: 'string' } }, ['url']],
+  ['send_song', 'Download a selected YouTube song in the best available original audio format and send it to this chat.', { url: { type: 'string' } }, ['url']],
   ['read_file', 'Read a text, Word or PDF file uploaded by this person. Use the file ID from the upload list.', { file_id: { type: 'string' } }, ['file_id']],
   ['create_file', 'Create and send a PDF or text file from supplied text.', { filename: { type: 'string' }, format: { type: 'string', enum: ['pdf', 'txt', 'csv', 'md'] }, content: { type: 'string' } }, ['filename', 'format', 'content']],
   ['send_file', 'Send back a file belonging to this chat by its file ID.', { file_id: { type: 'string' } }, ['file_id']],

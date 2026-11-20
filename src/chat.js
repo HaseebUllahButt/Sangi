@@ -236,11 +236,11 @@ async function sendMp3(msg, url) {
     const { file, name } = await youtube.toMp3(url)
     const result = await queueMedia(chat, file, name)
     await react(msg.key, result.ok ? '✅' : '')
-    if (!result.ok) await sendText(chat, result.queued ? 'The MP3 is ready but WhatsApp did not take it yet. I keep trying.' : `Could not send the MP3: ${result.reason}.`)
+    if (!result.ok) await sendText(chat, result.queued ? 'The audio is ready but WhatsApp did not take it yet. I keep trying.' : `Could not send the audio: ${result.reason}.`)
   } catch (err) {
     log('mp3 failed:', url, err.message)
     await react(msg.key, '')
-    await sendText(chat, `No MP3: ${err.message}.`).catch(() => {})
+    await sendText(chat, `No audio: ${err.message}.`).catch(() => {})
   }
 }
 
