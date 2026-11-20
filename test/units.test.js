@@ -111,3 +111,21 @@ test('only a bare YouTube link (plus words like mp3) is an MP3 request', () => {
   assert.equal(audioRequest('https://example.com/watch?v=dQw4w9WgXcQ'), null)
   assert.equal(audioRequest('hello'), null)
 })
+
+test('a file still uploading is not sent again by the retry loop', async () => {
+  const { setSocket } = await import('../src/wa/context.js')
+  const { queueMedia, flush } = await import('../src/wa/outbox.js')
+  const { writeFile, mkdir } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const sent = []
+  setSocket({ async sendMessage(jid, content) { await wait(1500); sent.push(content.fileName); return { key: { id: 'x' } } } })
+  await mkdir(process.env.DATA_DIR, { recursive: true })
+  const file = join(process.env.DATA_DIR, 'song.mp3')
+  await writeFile(file, 'ID3 fake audio')
+  const sending = queueMedia('923000000001@s.whatsapp.net', file, 'song.mp3')
+  await wait(800) // upload in progress
+  await flush()
+  assert.deepEqual(await sending, { ok: true })
+  assert.deepEqual(sent, ['song.mp3'])
+  setSocket(null)
+})
