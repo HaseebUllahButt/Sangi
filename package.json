@@ -17,6 +17,7 @@
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "cheerio": "^1.1.2",
     "mammoth": "^1.12.1",
+    "node-id3": "^0.2.9",
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.17.2",
     "qrcode": "^1.5.4",

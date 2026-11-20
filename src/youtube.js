@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DIRS, LIMITS, YTDLP } from './config.js'
 import { scoped } from './log.js'
@@ -55,7 +55,7 @@ async function download(url, folder, proxy = YTDLP.proxy) {
     '--no-playlist', '--no-progress', '--no-warnings',
     '--match-filter', '!is_live',
     '-x', '--audio-format', 'mp3', '--audio-quality', YTDLP.quality,
-    '--embed-metadata',
+    '--embed-metadata', '--write-info-json', '--write-thumbnail',
     '-o', join(folder, '%(title).90B.%(ext)s'),
   ]
   if (proxy) args.push('--proxy', proxy)
@@ -85,7 +85,26 @@ export function toMp3(url) {
   return job
 }
 
+// Keep completed downloads for two days. Never remove a queued upload.
+async function pruneDownloads() {
+  const pending = new Set()
+  try {
+    for (const entry of await readdir(DIRS.outbox)) {
+      if (!entry.endsWith('.json')) continue
+      try { const rec = JSON.parse(await readFile(join(DIRS.outbox, entry), 'utf8')); if (rec.path) pending.add(rec.path) } catch { return }
+    }
+  } catch (err) { if (err.code !== 'ENOENT') return }
+  for (const entry of await readdir(DIRS.downloads, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || !/^yt-\d+-[a-z0-9]+$/.test(entry.name)) continue
+    const folder = join(DIRS.downloads, entry.name)
+    if ([...pending].some((path) => path.startsWith(`${folder}/`))) continue
+    const info = await stat(folder).catch(() => null)
+    if (info && Date.now() - info.mtimeMs >= 2 * 24 * 60 * 60 * 1000) await rm(folder, { recursive: true, force: true })
+  }
+}
+
 async function run(url) {
+  await pruneDownloads().catch((err) => log('old download cleanup failed:', err.message))
   const folder = join(DIRS.downloads, `yt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
   await mkdir(folder, { recursive: true })
   let r = await download(url, folder)
@@ -110,6 +129,13 @@ async function run(url) {
     throw new Error(reason(r.err))
   }
   const file = join(folder, name)
+  try {
+    // This module is loaded per download so metadata changes can go live.
+    const url = new URL('./song-metadata.js', import.meta.url)
+    const version = (await stat(url)).mtimeMs
+    const { enrichSong } = await import(`${url.href}?v=${version}`)
+    await enrichSong(file, folder)
+  } catch (err) { log('metadata unavailable:', err.message) }
   const { size } = await stat(file)
   if (size > LIMITS.maxFile) {
     await rm(folder, { recursive: true, force: true })
