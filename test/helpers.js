@@ -8,6 +8,7 @@ const dir = mkdtempSync(join(tmpdir(), 'sangi-test-'))
 process.env.DATA_DIR = join(dir, 'data')
 process.env.CREDS_DIR = join(dir, 'creds')
 process.env.OWNER_NUMBER = '923000000001'
+process.env.CHAT_GUEST_NUMBERS = '923000000002'
 process.env.HELM_ACCOUNT = 'codex'
 process.env.ASSISTANT_DIR = join(dir, 'assistant')
 process.env.TIMEZONE = 'Asia/Karachi'
