@@ -57,6 +57,10 @@ async function trySend(rec) {
   return false
 }
 
+// Records being sent right now. The retry loop skips them, so a slow upload
+// is not sent a second time while the first send is still going.
+const sending = new Set()
+
 // Returns { ok, queued, reason } so the caller can tell the truth about it.
 export async function queueMedia(jid, path, name) {
   const info = await stat(path).catch(() => null)
@@ -67,10 +71,15 @@ export async function queueMedia(jid, path, name) {
   await mkdir(DIRS.outbox, { recursive: true })
   const rec = { jid, path, name, mt: mimeFor(name), size: info.size, createdAt: Date.now() }
   const recPath = join(DIRS.outbox, `out-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`)
-  await writeFile(recPath, JSON.stringify(rec))
-  if (await trySend(rec)) {
-    await unlink(recPath).catch(() => {})
-    return { ok: true }
+  sending.add(recPath)
+  try {
+    await writeFile(recPath, JSON.stringify(rec))
+    if (await trySend(rec)) {
+      await unlink(recPath).catch(() => {})
+      return { ok: true }
+    }
+  } finally {
+    sending.delete(recPath)
   }
   return { ok: false, queued: true, reason: `${name} did not go through yet; it will retry for a few hours` }
 }
@@ -90,6 +99,7 @@ export async function flush() {
     for (const name of files) {
       if (!name.endsWith('.json')) continue
       const path = join(DIRS.outbox, name)
+      if (sending.has(path)) continue
       try {
         const rec = JSON.parse(await readFile(path, 'utf8'))
         if (await trySend(rec)) {
