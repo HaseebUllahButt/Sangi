@@ -33,6 +33,9 @@ export const FILES = {
 // The one person the assistant works for. Nobody else gets an answer.
 export const OWNER = digits(process.env.OWNER_NUMBER || process.env.ADMIN_NUMBER || String(process.env.ALLOWED_NUMBERS || '').split(',')[0])
 
+// Guests can talk to the assistant without gaining the owner's machine access.
+export const CHAT_GUESTS = String(process.env.CHAT_GUEST_NUMBERS || '').split(',').map(digits).filter((n) => n.length >= 10)
+
 export const TIMEZONE = process.env.TIMEZONE || 'Asia/Karachi'
 export const PAIR_PHONE_NUMBER = digits(process.env.PAIR_PHONE_NUMBER)
 

@@ -1,4 +1,4 @@
-import { OWNER, STRANGER, fakeSocket, fakeHelmInstall, fakeBrain, textMsg, until, wait } from './helpers.js'
+import { OWNER, FRIEND, STRANGER, fakeSocket, fakeHelmInstall, fakeBrain, textMsg, until, wait } from './helpers.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs'
@@ -83,6 +83,33 @@ test('anyone else gets nothing', async () => {
   await wait(1500)
   assert.equal(delivered().length, before)
   assert.deepEqual(textsTo(dm(STRANGER)), [])
+})
+
+test('an approved guest gets their own chat without reaching the owner brain', async () => {
+  const oldFetch = globalThis.fetch
+  const calls = []
+  process.env.GROQ_API_KEY = 'test-key'
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body) })
+    return { ok: true, json: async () => ({ choices: [{ message: { content: 'Guest reply.' } }] }) }
+  }
+  try {
+    const before = delivered().length
+    await send(textMsg({ from: FRIEND, text: 'hello there' }))
+    assert.deepEqual(textsTo(dm(FRIEND)), ['Guest reply.'])
+    assert.equal(delivered().length, before)
+    assert.equal(calls.length, 1)
+    assert.match(calls[0].body.messages[0].content, /no access to devices/i)
+    assert.equal(calls[0].body.messages.at(-1).content, 'hello there')
+    await send(textMsg({ from: FRIEND, text: '!approval off' }))
+    assert.equal(stateStore.state.settings.approveSends, true)
+    assert.equal(delivered().length, before)
+    await send(textMsg({ from: FRIEND, group: '120363000000000001@g.us', text: 'hello group' }))
+    assert.equal(calls.length, 2)
+  } finally {
+    globalThis.fetch = oldFetch
+    delete process.env.GROQ_API_KEY
+  }
 })
 
 test('status and stop work while the brain is busy', async () => {

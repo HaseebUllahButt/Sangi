@@ -14,6 +14,7 @@ import * as youtube from './youtube.js'
 import { sameNumber } from './wa/jid.js'
 import { mimeFor } from './wa/mime.js'
 import { scoped } from './log.js'
+import { isGuest, receiveGuest } from './guest.js'
 
 const log = scoped('chat')
 const KEY = 'brain' // one line: everything goes to the one brain chat
@@ -267,7 +268,10 @@ export async function handle(msg) {
     await sendText(tools.ownerChat(), `${msg.name || `+${msg.number}`} said stop, so I dropped the rest of the messages to them.`).catch(() => {})
     return
   }
-  if (!isOwner(msg)) return
+  if (!isOwner(msg)) {
+    if (isGuest(msg)) await receiveGuest(msg)
+    return
+  }
 
   if (msg.text.startsWith('!') && (await command(msg)) !== false) return
   if (await settleHelmAsk(msg.text)) return
