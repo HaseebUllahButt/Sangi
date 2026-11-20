@@ -1,7 +1,11 @@
 import { readFile, readdir, writeFile, rename, unlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import NodeID3 from 'node-id3'
 import sharp from 'sharp'
+
+const ffmpeg = promisify(execFile)
 
 const clean = (s) => String(s || '').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const untangle = (s) => String(s || '').replace(/\s*\([^)]*(?:official|audio|video|lyrics|visuali[sz]er)[^)]*\)\s*/ig, ' ').replace(/\s*\[[^\]]*(?:official|audio|video|lyrics|visuali[sz]er)[^\]]*\]\s*/ig, ' ').trim()
@@ -11,6 +15,7 @@ export function songIdentity(info) {
   let artist = String(info.artist || '').trim()
   const parts = title.split(/\s+[–—-]\s+/, 2)
   if (!artist && parts.length === 2) { artist = parts[0].trim(); title = parts[1].trim() }
+  else if (parts.length === 2 && clean(parts[0]) === clean(artist)) title = parts[1].trim()
   if (!artist && /\s+-\s+Topic$/i.test(info.channel || info.uploader || '')) artist = String(info.channel || info.uploader).replace(/\s+-\s+Topic$/i, '').trim()
   return { title, artist, duration: Number(info.duration) || 0, album: String(info.album || '').trim() }
 }
@@ -33,7 +38,7 @@ async function matchingLyrics({ artist, title, duration }) {
 
 // Best effort: never stop a successful audio download if cover or lyrics fail.
 export async function enrichSong(file, folder) {
-  const name = basename(file, '.mp3')
+  const name = basename(file).replace(/\.[^.]+$/, '')
   const infoFile = join(folder, `${name}.info.json`)
   let info
   try { info = JSON.parse(await readFile(infoFile, 'utf8')) } catch { return { cover: false, lyrics: false } }
@@ -42,11 +47,11 @@ export async function enrichSong(file, folder) {
   if (identity.title) tags.title = identity.title
   if (identity.artist) tags.artist = identity.artist
   if (identity.album) tags.album = identity.album
-  let cover = false, lyrics = false
+  let cover = false, lyrics = false, imageBuffer = null
   try {
     const image = (await readdir(folder)).find((x) => x.startsWith(`${name}.`) && /\.(jpe?g|png|webp)$/i.test(x))
     if (image) {
-      const imageBuffer = await sharp(join(folder, image), { limitInputPixels: 40_000_000 }).resize(900, 900, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer()
+      imageBuffer = await sharp(join(folder, image), { limitInputPixels: 40_000_000 }).resize(900, 900, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer()
       tags.image = { mime: 'image/jpeg', type: { id: 3 }, description: 'Cover', imageBuffer }
       cover = true
     }
@@ -57,11 +62,33 @@ export async function enrichSong(file, folder) {
   } catch {}
   const temp = `${file}.tagging`
   try {
-    if (Object.keys(tags).length) {
+    if (/\.mp3$/i.test(file) && Object.keys(tags).length) {
       const tagged = NodeID3.update(tags, await readFile(file))
       if (!Buffer.isBuffer(tagged)) throw new Error('could not write tags')
       await writeFile(temp, tagged, { mode: 0o600 })
       await rename(temp, file)
+    } else if (/\.(opus|ogg|m4a)$/i.test(file)) {
+      const coverFile = join(folder, '.cover-art.jpg')
+      const output = `${file}.tagging.${file.split('.').pop()}`
+      try {
+        const args = ['-v', 'error', '-nostdin', '-y', '-i', file]
+        if (imageBuffer && /\.m4a$/i.test(file)) { await writeFile(coverFile, imageBuffer, { mode: 0o600 }); args.push('-i', coverFile, '-map', '0:a:0', '-map', '1:v:0', '-disposition:v:0', 'attached_pic') }
+        args.push('-c', 'copy')
+        for (const [key, value] of [['title', identity.title], ['artist', identity.artist], ['album', identity.album], ['lyrics', tags.unsynchronisedLyrics?.text]]) if (value) args.push('-metadata', `${key}=${value}`)
+        if (imageBuffer && /\.(opus|ogg)$/i.test(file)) {
+          const type = Buffer.from('image/jpeg'), description = Buffer.from('Cover')
+          const head = Buffer.alloc(4 + 4 + type.length + 4 + description.length + 20)
+          let pos = 0
+          for (const [number, data] of [[3, type], [description.length, description]]) { head.writeUInt32BE(number, pos); pos += 4; if (number === 3) { head.writeUInt32BE(type.length, pos); pos += 4 } data.copy(head, pos); pos += data.length }
+          for (const number of [0, 0, 0, 0, imageBuffer.length]) { head.writeUInt32BE(number, pos); pos += 4 }
+          args.push('-metadata', `metadata_block_picture=${Buffer.concat([head, imageBuffer]).toString('base64')}`)
+        }
+        args.push(output)
+        await ffmpeg('ffmpeg', args, { timeout: 30000, maxBuffer: 1024 * 1024 })
+        await rename(output, file)
+      } finally { await unlink(output).catch(() => {}); await unlink(coverFile).catch(() => {}) }
+    } else {
+      return { cover: false, lyrics: false }
     }
   } catch { await unlink(temp).catch(() => {}); return { cover: false, lyrics: false } }
   return { cover, lyrics }

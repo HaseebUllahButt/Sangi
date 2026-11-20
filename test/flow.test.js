@@ -8,19 +8,20 @@ import { writeFile, mkdir } from 'node:fs/promises'
 
 fakeHelmInstall()
 
-// A fake yt-dlp: writes "Test Song.mp3" where -o points, or fails like a
+// A fake yt-dlp: writes "Test Song.opus" where -o points, or fails like a
 // private video when the link says so.
 const fakeYtdlp = join(mkdtempSync(join(tmpdir(), 'sangi-ytdlp-')), 'yt-dlp')
 writeFileSync(fakeYtdlp, `#!/usr/bin/env node
 const fs = require('node:fs'), path = require('node:path')
 const a = process.argv.slice(2)
 if (a.includes('-U')) process.exit(0)
+if (a[a.indexOf('--audio-format') + 1] !== 'best' || a[a.indexOf('-f') + 1] !== 'bestaudio/best') { console.error('wrong audio format'); process.exit(1) }
 const url = a.at(-1)
 const proxy = a.includes('--proxy') ? a[a.indexOf('--proxy') + 1] : ''
 if (/GEOBLOCKx/.test(url) && !/@127\.0\.0\.1:9$/.test(proxy)) { console.error('ERROR: [youtube] GEOBLOCKx: The uploader has not made this video available in your country'); process.exit(1) }
 if (/PRIVATEVIDx/.test(url)) { console.error('ERROR: [youtube] PRIVATEVIDx: Private video. Sign in if you have access'); process.exit(1) }
 const out = a[a.indexOf('-o') + 1]
-fs.writeFileSync(path.join(path.dirname(out), 'Test Song.mp3'), 'ID3 fake audio')
+fs.writeFileSync(path.join(path.dirname(out), 'Test Song.opus'), 'fake audio')
 `)
 chmodSync(fakeYtdlp, 0o755)
 process.env.YTDLP_BIN = fakeYtdlp
@@ -138,7 +139,7 @@ test('a guest YouTube link sends its song to that guest', async () => {
   const before = delivered().length
   await send(textMsg({ from: FRIEND, text: 'https://youtu.be/TESTVIDEO01' }))
   assert.equal(delivered().length, before)
-  assert.ok(sock.sent.some((s) => s.jid === dm(FRIEND) && s.fileName === 'Test Song.mp3'))
+  assert.ok(sock.sent.some((s) => s.jid === dm(FRIEND) && s.fileName === 'Test Song.opus'))
 })
 
 test('status and stop work while the brain is busy', async () => {
@@ -228,20 +229,20 @@ test('a failed turn says so plainly', async () => {
   await until(() => textsTo(dm(OWNER)).some((t) => /out of quota/.test(t)))
 })
 
-test('a YouTube link comes back as an MP3 file, without the brain', async () => {
+test('a YouTube link comes back as original audio, without the brain', async () => {
   const before = delivered().length
   await send(textMsg({ from: OWNER, text: 'https://youtu.be/dQw4w9WgXcQ?si=abc mp3' }))
   await until(() => sock.sent.some((s) => s.jid === dm(OWNER) && s.document))
   const doc = sock.sent.find((s) => s.jid === dm(OWNER) && s.document)
-  assert.equal(doc.fileName, 'Test Song.mp3')
-  assert.equal(doc.mimetype, 'audio/mpeg')
+  assert.equal(doc.fileName, 'Test Song.opus')
+  assert.equal(doc.mimetype, 'audio/ogg; codecs=opus')
   await until(() => sock.sent.some((s) => s.react?.text === '✅'))
   assert.equal(delivered().length, before, 'the brain did not get the link')
 })
 
-test('a failed MP3 says why', async () => {
+test('a failed audio download says why', async () => {
   await send(textMsg({ from: OWNER, text: 'https://www.youtube.com/watch?v=PRIVATEVIDx' }))
-  await until(() => textsTo(dm(OWNER)).some((t) => /^No MP3: that video is private/.test(t)))
+  await until(() => textsTo(dm(OWNER)).some((t) => /^No audio: that video is private/.test(t)))
 })
 
 test('a video blocked in this country comes through the other proxy', async () => {
