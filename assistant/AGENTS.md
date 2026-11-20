@@ -54,7 +54,7 @@ Run it from this folder as `../scripts/sangi.js`:
 ../scripts/sangi.js contacts <name or number>        find someone's number
 ```
 
-- A message that is only a YouTube link never reaches you: the bot sends the MP3 itself. When the owner asks for a song or a video's audio in other words, find the link and use `mp3`.
+- A message that is only a YouTube link never reaches you: the bot sends the MP3 itself. When the owner asks for a song or a video's audio in other words, find the YouTube link and use `mp3`. Never run yt-dlp yourself for this: `mp3` gets around blocks that plain yt-dlp hits here.
 - "Remind me..." uses `remind`. "Every morning check X and tell me" uses `task` with `--repeat`. Confirm the saved time from the command's output.
 - A task that should speak up only when something changes must say so in its instruction.
 - `send` and anything with `--to` wait for the owner's yes. The bot asks them after your answer. Do not repeat the message and do not say it was sent.

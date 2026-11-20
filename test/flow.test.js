@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { writeFile, mkdir } from 'node:fs/promises'
 
 fakeHelmInstall()
 
@@ -15,12 +16,15 @@ const fs = require('node:fs'), path = require('node:path')
 const a = process.argv.slice(2)
 if (a.includes('-U')) process.exit(0)
 const url = a.at(-1)
+const proxy = a.includes('--proxy') ? a[a.indexOf('--proxy') + 1] : ''
+if (/GEOBLOCKx/.test(url) && !/@127\.0\.0\.1:9$/.test(proxy)) { console.error('ERROR: [youtube] GEOBLOCKx: The uploader has not made this video available in your country'); process.exit(1) }
 if (/PRIVATEVIDx/.test(url)) { console.error('ERROR: [youtube] PRIVATEVIDx: Private video. Sign in if you have access'); process.exit(1) }
 const out = a[a.indexOf('-o') + 1]
 fs.writeFileSync(path.join(path.dirname(out), 'Test Song.mp3'), 'ID3 fake audio')
 `)
 chmodSync(fakeYtdlp, 0o755)
 process.env.YTDLP_BIN = fakeYtdlp
+process.env.YTDLP_GEO_PROXY = 'socks5://127.0.0.1:9'
 let plan = async () => ({ items: [['text', 'ok']] })
 const helm = fakeBrain((text, p) => plan(text, p))
 
@@ -182,4 +186,22 @@ test('a YouTube link comes back as an MP3 file, without the brain', async () => 
 test('a failed MP3 says why', async () => {
   await send(textMsg({ from: OWNER, text: 'https://www.youtube.com/watch?v=PRIVATEVIDx' }))
   await until(() => textsTo(dm(OWNER)).some((t) => /^No MP3: that video is private/.test(t)))
+})
+
+test('a video blocked in this country comes through the other proxy', async () => {
+  const before = sock.sent.filter((s) => s.document).length
+  await send(textMsg({ from: OWNER, text: 'https://youtu.be/GEOBLOCKx01' }))
+  await until(() => sock.sent.filter((s) => s.document).length > before)
+})
+
+test('changed rules reach a chat that is already running', async () => {
+  await mkdir(process.env.ASSISTANT_DIR, { recursive: true })
+  await writeFile(join(process.env.ASSISTANT_DIR, 'AGENTS.md'), '# rules v2')
+  plan = async () => ({ items: [['text', 'noted']] })
+  await send(textMsg({ from: OWNER, text: 'one' }))
+  await until(() => textsTo(dm(OWNER)).includes('noted'))
+  assert.match(delivered().at(-1).p.data, /\[Your rules \(AGENTS\.md\) changed[^\n]*\]\n# rules v2$/)
+  await send(textMsg({ from: OWNER, text: 'two' }))
+  await until(() => textsTo(dm(OWNER)).filter((t) => t === 'noted').length === 2)
+  assert.doesNotMatch(delivered().at(-1).p.data, /rules/, 'only once')
 })
