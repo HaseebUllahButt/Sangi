@@ -44,6 +44,8 @@ Run it from this folder as `../scripts/sangi.js`:
 ../scripts/sangi.js notify <text>                    message the owner now (for progress on long work)
 ../scripts/sangi.js file <path> [caption]            send a file or picture to the owner
 ../scripts/sangi.js mp3 <youtube link>               send that video's audio to the owner as MP3
+../scripts/sangi.js access add|remove <number>        grant or remove guest access
+../scripts/sangi.js access list                       list guest numbers
 ../scripts/sangi.js remind <when> [opts] <text>      send this text at that time
 ../scripts/sangi.js task <when> [opts] <instruction> do this at that time, then send the result
     when: +600 (seconds from now) or 2026-11-08T09:00 (owner's local time; the message header has the time now)

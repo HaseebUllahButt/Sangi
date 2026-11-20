@@ -14,7 +14,8 @@ import * as youtube from './youtube.js'
 import { sameNumber } from './wa/jid.js'
 import { mimeFor } from './wa/mime.js'
 import { scoped } from './log.js'
-import { isGuest, receiveGuest } from './guest.js'
+import { receiveGuest } from './guest-loader.js'
+import { isGuest } from './guest-access.js'
 
 const log = scoped('chat')
 const KEY = 'brain' // one line: everything goes to the one brain chat
@@ -269,7 +270,7 @@ export async function handle(msg) {
     return
   }
   if (!isOwner(msg)) {
-    if (isGuest(msg)) await receiveGuest(msg)
+    if (await isGuest(msg)) await receiveGuest(msg)
     return
   }
 

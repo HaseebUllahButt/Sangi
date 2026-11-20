@@ -119,9 +119,10 @@ export function addressesBot(msg, botName) {
 
 // Downloads what the message carries and describes it in plain text for the
 // model. Returns { text, files } where files are { path, mime }.
-export async function content(msg, folder) {
+export async function content(msg, folder, { includePaths = true } = {}) {
   const notes = []
   const files = []
+  const savedFiles = []
   let text = msg.text
   const m = msg.raw
   const inner = unwrap(m.message)
@@ -143,10 +144,11 @@ export async function content(msg, folder) {
     } else if (msg.kind === 'video' || msg.kind === 'document') {
       const path = await saveMedia({ ...m, message: inner }, folder)
       const fileName = inner.documentMessage?.fileName || ''
-      notes.push(`[They sent a file${fileName ? ` named ${fileName}` : ''}. Saved at ${path}]`)
+      savedFiles.push({ path, name: fileName || path.split('/').at(-1) })
+      notes.push(`[They sent a file${fileName ? ` named ${fileName}` : ''}.${includePaths ? ` Saved at ${path}` : ''}]`)
       const mime = mimeFor(path)
-      if (/^(image\/|application\/pdf|text\/)/.test(mime)) files.push({ path, mime })
-      if (path.toLowerCase().endsWith('.docx')) {
+      if (includePaths && /^(image\/|application\/pdf|text\/)/.test(mime)) files.push({ path, mime })
+      if (includePaths && path.toLowerCase().endsWith('.docx')) {
         const body = await docxText(path)
         if (body) notes.push(`[Text of the document:\n${body}]`)
       }
@@ -173,5 +175,5 @@ export async function content(msg, folder) {
     if (q.text) notes.push(`[They are replying to ${who}: ${JSON.stringify(q.text.slice(0, 3000))}]`)
   }
 
-  return { text: [text, ...notes].filter(Boolean).join('\n'), files }
+  return { text: [text, ...notes].filter(Boolean).join('\n'), files, savedFiles }
 }
