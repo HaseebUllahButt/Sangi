@@ -233,9 +233,8 @@ async function sendMp3(msg, url) {
   markRead(msg.key)
   await react(msg.key, '⏳')
   try {
-    const { file, name, folder } = await youtube.toMp3(url)
+    const { file, name } = await youtube.toMp3(url)
     const result = await queueMedia(chat, file, name)
-    if (result.ok) youtube.cleanup(folder)
     await react(msg.key, result.ok ? '✅' : '')
     if (!result.ok) await sendText(chat, result.queued ? 'The MP3 is ready but WhatsApp did not take it yet. I keep trying.' : `Could not send the MP3: ${result.reason}.`)
   } catch (err) {

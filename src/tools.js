@@ -7,7 +7,7 @@ import * as outgoing from './outgoing.js'
 import * as contacts from './wa/contacts.js'
 import { queueMedia } from './wa/outbox.js'
 import { sendText } from './wa/send.js'
-import { toMp3, cleanup } from './youtube.js'
+import { toMp3 } from './youtube.js'
 import { parseWhen, validRepeat, localText } from './time.js'
 import { setGuestAccess, guestNumbers } from './guest-access.js'
 
@@ -62,9 +62,8 @@ const handlers = {
   // sangi mp3 <youtube link>
   async mp3({ url }) {
     if (!/^https?:\/\//.test(String(url || ''))) throw new Error('give a YouTube link')
-    const { file, name, folder } = await toMp3(String(url))
+    const { file, name } = await toMp3(String(url))
     const result = await queueMedia(ownerChat(), file, name)
-    if (result.ok) cleanup(folder)
     return result.ok ? `Sent ${name} to the owner on WhatsApp. Do not repeat the path in your answer.` : `Not sent: ${result.reason}.`
   },
 
