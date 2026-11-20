@@ -9,6 +9,7 @@ import { STOP_WORDS } from '../src/outgoing.js'
 import { failureText } from '../src/chat.js'
 import { parse, addressesBot } from '../src/wa/incoming.js'
 import * as identity from '../src/wa/identity.js'
+import { audioRequest } from '../src/youtube.js'
 
 test('local times are read in the owner time zone', () => {
   // 17:00 in Karachi is 12:00 UTC.
@@ -99,4 +100,14 @@ test('group messages need a mention, a reply, or the bot name', () => {
   const dm = parse({ key: { remoteJid: `${FRIEND}@s.whatsapp.net`, id: '4' }, message: { conversation: 'yo' }, messageTimestamp: 1 })
   assert.equal(addressesBot(dm, 'Sangi'), true)
   assert.equal(parse({ key: { remoteJid: group, id: '5' }, message: { reactionMessage: {} } }), null)
+})
+
+test('only a bare YouTube link (plus words like mp3) is an MP3 request', () => {
+  assert.equal(audioRequest('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+  assert.equal(audioRequest('  https://youtu.be/dQw4w9WgXcQ?si=x  '), 'https://youtu.be/dQw4w9WgXcQ?si=x')
+  assert.equal(audioRequest('mp3 please https://youtube.com/shorts/abcdefghijk'), 'https://youtube.com/shorts/abcdefghijk')
+  assert.equal(audioRequest('https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD send audio'), 'https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD')
+  assert.equal(audioRequest('summarize this https://youtu.be/dQw4w9WgXcQ'), null)
+  assert.equal(audioRequest('https://example.com/watch?v=dQw4w9WgXcQ'), null)
+  assert.equal(audioRequest('hello'), null)
 })

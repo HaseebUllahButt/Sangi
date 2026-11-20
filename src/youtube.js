@@ -1,0 +1,96 @@
+import { execFile } from 'node:child_process'
+import { mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { DIRS, LIMITS, YTDLP } from './config.js'
+import { scoped } from './log.js'
+
+// YouTube link in, MP3 file out, with yt-dlp. The owner pastes a link on
+// WhatsApp and gets the audio back without waiting for the brain.
+
+const log = scoped('youtube')
+
+const LINK = /https?:\/\/(?:(?:www\.|m\.|music\.)?youtube\.com\/(?:watch\?\S*?v=|shorts\/|live\/)|youtu\.be\/)[\w-]{11}\S*/i
+// Words that may come with the link and still mean "just give me the audio".
+const FILLER = new Set('mp3 audio song music download gaana gana bhejo bhej do de send please pls plz give me this it the a an as to into in of and convert make chahiye karo kar'.split(' '))
+
+// The link when the message is only a YouTube link (plus words like "mp3"),
+// else null. A link inside a real question goes to the brain.
+export function audioRequest(text) {
+  const t = String(text || '').trim()
+  const link = t.match(LINK)?.[0]
+  if (!link) return null
+  const words = t.replace(link, ' ').toLowerCase().split(/[\s,.!?]+/).filter(Boolean)
+  return words.every((w) => FILLER.has(w)) ? link : null
+}
+
+function ytdlp(args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile(YTDLP.bin, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+      resolve({ ok: !err, out: String(stdout || ''), err: String(stderr || err?.message || '') })
+    })
+  })
+}
+
+function reason(stderr) {
+  const e = String(stderr)
+  if (/ENOENT|not found/i.test(e) && !/ERROR:/.test(e)) return 'yt-dlp is not installed on the bot machine'
+  if (/private video/i.test(e)) return 'that video is private'
+  if (/confirm your age|age.restricted/i.test(e)) return 'that video is age restricted'
+  if (/not a bot|sign in/i.test(e)) return 'YouTube blocked the download'
+  if (/unavailable|removed|does not exist/i.test(e)) return 'that video is not available'
+  if (/live event|is live|premiere/i.test(e)) return 'that is a live stream, not a finished video'
+  if (/timed out|SIGTERM|killed/i.test(e)) return 'the download took too long'
+  const last = e.split('\n').filter((l) => /ERROR/.test(l)).pop() || e.trim().split('\n').pop() || 'unknown error'
+  return last.replace(/^.*ERROR:\s*(\[[^\]]*\]\s*)?(\S+:\s*)?/, '').slice(0, 160)
+}
+
+async function download(url, folder) {
+  const args = [
+    '--js-runtimes', `node:${process.execPath}`,
+    '--no-playlist', '--no-progress', '--no-warnings',
+    '--match-filter', '!is_live',
+    '-x', '--audio-format', 'mp3', '--audio-quality', YTDLP.quality,
+    '--embed-metadata',
+    '-o', join(folder, '%(title).90B.%(ext)s'),
+  ]
+  if (YTDLP.proxy) args.push('--proxy', YTDLP.proxy)
+  return ytdlp([...args, url], YTDLP.timeoutMs)
+}
+
+let chain = Promise.resolve()
+
+// Downloads one link as MP3. Returns { file, name } or throws with a short,
+// plain reason. One download runs at a time.
+export function toMp3(url) {
+  const job = chain.then(() => run(url))
+  chain = job.catch(() => {})
+  return job
+}
+
+async function run(url) {
+  const folder = join(DIRS.downloads, `yt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+  await mkdir(folder, { recursive: true })
+  let r = await download(url, folder)
+  if (!r.ok && !/ENOENT/.test(r.err) && !/private|age|unavailable|removed|is live/i.test(r.err)) {
+    // YouTube changes often and an old yt-dlp breaks. Update once and retry.
+    log('download failed, updating yt-dlp and trying again:', reason(r.err))
+    const u = await ytdlp(['-U'], 120_000)
+    log('update:', (u.out || u.err).trim().split('\n').pop())
+    r = await download(url, folder)
+  }
+  const name = (await readdir(folder).catch(() => [])).find((f) => f.endsWith('.mp3'))
+  if (!r.ok || !name) {
+    await rm(folder, { recursive: true, force: true })
+    if (r.ok) throw new Error('that video has no audio I could get')
+    throw new Error(reason(r.err))
+  }
+  const file = join(folder, name)
+  const { size } = await stat(file)
+  if (size > LIMITS.maxFile) {
+    await rm(folder, { recursive: true, force: true })
+    throw new Error(`the MP3 is ${Math.round(size / 1024 / 1024)} MB, too big for WhatsApp`)
+  }
+  return { file, name, folder }
+}
+
+export const cleanup = (folder) => rm(folder, { recursive: true, force: true }).catch(() => {})
