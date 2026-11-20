@@ -53,9 +53,12 @@ export const HELM = {
 
 // YouTube to MP3 (src/youtube.js). Some servers are blocked by YouTube; set
 // YTDLP_PROXY (for example socks5://127.0.0.1:40000) to go through a proxy.
+// YTDLP_GEO_PROXY is tried when a video is blocked in the server's country
+// (for example Tor: socks5://127.0.0.1:9050).
 export const YTDLP = {
   bin: process.env.YTDLP_BIN || 'yt-dlp',
   proxy: process.env.YTDLP_PROXY || '',
+  geoProxy: process.env.YTDLP_GEO_PROXY || '',
   quality: process.env.YTDLP_QUALITY || '160K',
   timeoutMs: int('YTDLP_TIMEOUT_MS', 10 * 60_000),
 }

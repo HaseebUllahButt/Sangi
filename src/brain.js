@@ -1,5 +1,6 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { HELM, DIRS } from './config.js'
 import { state, save } from './state.js'
 import * as helm from './helm.js'
@@ -67,13 +68,24 @@ export async function fresh() {
 //   onPending(request) is called once for each approval the agent asks for.
 //   signal stops the turn in Helm when aborted.
 // The first message of a chat carries the memory notes, so the agent does
-// not spend a step reading the file before it can answer.
+// not spend a step reading the file before it can answer. The agent reads
+// AGENTS.md only when its chat starts, so when the rules change later, the
+// next message carries the new rules.
 async function withMemory(text) {
-  if (!state.brain || state.brain.primed !== false) return text
-  state.brain.primed = true
+  if (!state.brain) return text
+  const rules = (await readFile(join(DIRS.assistant, 'AGENTS.md'), 'utf8').catch(() => '')).trim()
+  const hash = createHash('sha1').update(rules).digest('hex')
+  if (state.brain.primed === false) {
+    state.brain.primed = true
+    state.brain.rules = hash
+    await save()
+    const notes = (await readFile(join(DIRS.assistant, 'MEMORY.md'), 'utf8').catch(() => '')).trim()
+    return `${text}\n\n[Your memory notes (MEMORY.md), for this whole chat]\n${notes || '(empty)'}`
+  }
+  if (state.brain.rules === hash || !rules) return text
+  state.brain.rules = hash
   await save()
-  const notes = (await readFile(join(DIRS.assistant, 'MEMORY.md'), 'utf8').catch(() => '')).trim()
-  return `${text}\n\n[Your memory notes (MEMORY.md), for this whole chat]\n${notes || '(empty)'}`
+  return `${text}\n\n[Your rules (AGENTS.md) changed. These are the new rules. Follow them from now on]\n${rules}`
 }
 
 export async function ask(text, { attachments = [], signal, onPending = () => {} } = {}) {

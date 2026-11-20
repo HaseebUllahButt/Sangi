@@ -23,6 +23,10 @@ export function audioRequest(text) {
   return words.every((w) => FILLER.has(w)) ? link : null
 }
 
+const GEO = /not (made this video )?available in your country|geo.?restrict|blocked it in your country/i
+const BOT = /not a bot|sign in to confirm/i
+const FINAL = /private video|confirm your age|age.restricted|unavailable|removed|does not exist|is live|premiere/i
+
 function ytdlp(args, timeoutMs) {
   return new Promise((resolve) => {
     execFile(YTDLP.bin, args, { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -35,6 +39,7 @@ function reason(stderr) {
   const e = String(stderr)
   if (/ENOENT|not found/i.test(e) && !/ERROR:/.test(e)) return 'yt-dlp is not installed on the bot machine'
   if (/private video/i.test(e)) return 'that video is private'
+  if (GEO.test(e)) return 'that video is blocked in this country'
   if (/confirm your age|age.restricted/i.test(e)) return 'that video is age restricted'
   if (/not a bot|sign in/i.test(e)) return 'YouTube blocked the download'
   if (/unavailable|removed|does not exist/i.test(e)) return 'that video is not available'
@@ -44,7 +49,7 @@ function reason(stderr) {
   return last.replace(/^.*ERROR:\s*(\[[^\]]*\]\s*)?(\S+:\s*)?/, '').slice(0, 160)
 }
 
-async function download(url, folder) {
+async function download(url, folder, proxy = YTDLP.proxy) {
   const args = [
     '--js-runtimes', `node:${process.execPath}`,
     '--no-playlist', '--no-progress', '--no-warnings',
@@ -53,8 +58,21 @@ async function download(url, folder) {
     '--embed-metadata',
     '-o', join(folder, '%(title).90B.%(ext)s'),
   ]
-  if (YTDLP.proxy) args.push('--proxy', YTDLP.proxy)
+  if (proxy) args.push('--proxy', proxy)
   return ytdlp([...args, url], YTDLP.timeoutMs)
+}
+
+// Puts a user name in a socks proxy link, unless it has one.
+function withName(proxy, name) {
+  try {
+    const u = new URL(proxy)
+    if (!u.protocol.startsWith('socks') || u.username) return proxy
+    u.username = name
+    u.password = 'x'
+    return u.toString().replace(/\/$/, '')
+  } catch {
+    return proxy
+  }
 }
 
 let chain = Promise.resolve()
@@ -71,7 +89,14 @@ async function run(url) {
   const folder = join(DIRS.downloads, `yt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
   await mkdir(folder, { recursive: true })
   let r = await download(url, folder)
-  if (!r.ok && !/ENOENT/.test(r.err) && !/private|age|unavailable|removed|is live/i.test(r.err)) {
+  if (!r.ok && (GEO.test(r.err) || BOT.test(r.err)) && YTDLP.geoProxy) {
+    // Blocked where this machine is: go out through another country. With Tor,
+    // a new name gives a new path, so the second try comes out elsewhere.
+    for (let i = 0; i < 2 && !r.ok && (GEO.test(r.err) || BOT.test(r.err)); i++) {
+      log('blocked here, trying the other proxy:', reason(r.err))
+      r = await download(url, folder, withName(YTDLP.geoProxy, `sangi${Date.now()}${i}`))
+    }
+  } else if (!r.ok && !/ENOENT/.test(r.err) && !FINAL.test(r.err)) {
     // YouTube changes often and an old yt-dlp breaks. Update once and retry.
     log('download failed, updating yt-dlp and trying again:', reason(r.err))
     const u = await ytdlp(['-U'], 120_000)
