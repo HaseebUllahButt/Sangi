@@ -34,6 +34,8 @@ const stateStore = await import('../src/state.js')
 const tools = await import('../src/tools.js')
 const routines = await import('../src/routines.js')
 const chat = await import('../src/chat.js')
+const guestAccess = await import('../src/guest-access.js')
+const guest = await import('../src/guest.js')
 
 const sock = fakeSocket()
 setSocket(sock)
@@ -99,7 +101,7 @@ test('an approved guest gets their own chat without reaching the owner brain', a
     assert.deepEqual(textsTo(dm(FRIEND)), ['Guest reply.'])
     assert.equal(delivered().length, before)
     assert.equal(calls.length, 1)
-    assert.match(calls[0].body.messages[0].content, /no access to devices/i)
+    assert.match(calls[0].body.messages[0].content, /no access to other people's data, devices/i)
     assert.equal(calls[0].body.messages.at(-1).content, 'hello there')
     await send(textMsg({ from: FRIEND, text: '!approval off' }))
     assert.equal(stateStore.state.settings.approveSends, true)
@@ -110,6 +112,33 @@ test('an approved guest gets their own chat without reaching the owner brain', a
     globalThis.fetch = oldFetch
     delete process.env.GROQ_API_KEY
   }
+})
+
+test('guest access changes apply immediately and exclude strangers', async () => {
+  await guestAccess.setGuestAccess(STRANGER, true)
+  assert.equal(await guestAccess.isGuest({ number: STRANGER, isGroup: false }), true)
+  assert.equal(await guestAccess.isGuest({ number: STRANGER, isGroup: true }), false)
+  await guestAccess.setGuestAccess(STRANGER, false)
+  assert.equal(await guestAccess.isGuest({ number: STRANGER, isGroup: false }), false)
+})
+
+test('guest can create and read a PDF but cannot read another chat’s files', async () => {
+  const mine = guest._test.conversation(FRIEND)
+  const other = guest._test.conversation(STRANGER)
+  const result = await guest._test.executeTool(mine, { number: FRIEND, chat: dm(FRIEND) }, 'create_file', {
+    filename: 'notes', format: 'pdf', content: 'The quick brown fox goes home.'
+  })
+  assert.equal(result.ok, true)
+  assert.match((await guest._test.readOwnFile(mine, result.file.id)).text, /quick brown fox/)
+  await assert.rejects(guest._test.readOwnFile(other, result.file.id), /not uploaded or created/)
+  assert.ok(sock.sent.some((s) => s.jid === dm(FRIEND) && s.fileName === 'notes.pdf'))
+})
+
+test('a guest YouTube link sends its song to that guest', async () => {
+  const before = delivered().length
+  await send(textMsg({ from: FRIEND, text: 'https://youtu.be/TESTVIDEO01' }))
+  assert.equal(delivered().length, before)
+  assert.ok(sock.sent.some((s) => s.jid === dm(FRIEND) && s.fileName === 'Test Song.mp3'))
 })
 
 test('status and stop work while the brain is busy', async () => {

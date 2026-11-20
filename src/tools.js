@@ -9,6 +9,7 @@ import { queueMedia } from './wa/outbox.js'
 import { sendText } from './wa/send.js'
 import { toMp3, cleanup } from './youtube.js'
 import { parseWhen, validRepeat, localText } from './time.js'
+import { setGuestAccess, guestNumbers } from './guest-access.js'
 
 // What the brain can ask the bot to do, through the `sangi` command
 // (scripts/sangi.js -> bridge.js -> here). Each returns one plain line or a
@@ -34,6 +35,12 @@ function routineById(id) {
 }
 
 const handlers = {
+  async access({ action, number }) {
+    if (action === 'list') return `Guest chat numbers: ${(await guestNumbers()).join(', ') || 'none'}.`
+    if (!['add', 'remove'].includes(action)) throw new Error('Use access add|remove|list and a full international number.')
+    await setGuestAccess(number, action === 'add')
+    return `Guest access ${action === 'add' ? 'added' : 'removed'} for +${String(number).replace(/\D/g, '')}. The change is active now.`
+  },
   // sangi notify <text>
   async notify({ text }) {
     if (!String(text || '').trim()) throw new Error('nothing to send')

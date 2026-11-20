@@ -10,6 +10,8 @@ const USAGE = `usage:
   sangi notify <text>                         message the owner now
   sangi file <path> [caption]                 send a file to the owner
   sangi mp3 <youtube link>                    send that video's audio as MP3
+  sangi access add|remove <number>            allow or remove guest access
+  sangi access list                           list guest numbers
   sangi remind <when> [opts] <text>           send this text at that time
   sangi task <when> [opts] <instruction>      do this at that time, send the result
       when: +600 (seconds from now) or 2026-11-08T09:00 (owner's time zone)
@@ -46,6 +48,7 @@ switch (command) {
     args = { kind: command === 'task' ? 'task' : 'reminder', when: words[0], text: words.slice(1).join(' '), repeat: flags.repeat, to: flags.to, title: flags.title }
     break
   case 'mp3': args = { url: words[0] }; break
+  case 'access': args = { action: words[0], number: words[1] }; break
   case 'routines': args = {}; break
   case 'routine': args = { id: words[0], action: words[1] }; break
   case 'send': args = { to: words[0], texts: [words.slice(1).join(' '), ...(flags.more || [])] }; break
