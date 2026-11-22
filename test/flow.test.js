@@ -115,6 +115,28 @@ test('an approved guest gets their own chat without reaching the owner brain', a
   }
 })
 
+test('guest image requests use the vision model and do not retain image bytes in history', async () => {
+  const oldFetch = globalThis.fetch
+  let request
+  process.env.GROQ_API_KEY = 'test-key'
+  globalThis.fetch = async (url, options) => {
+    request = JSON.parse(options.body)
+    return { ok: true, json: async () => ({ choices: [{ message: { content: 'The image says CODE 7284.' } }] }) }
+  }
+  try {
+    const chat = guest._test.conversation(STRANGER)
+    const sharp = (await import('sharp')).default
+    const imagePath = join(mkdtempSync(join(tmpdir(), 'guest-image-')), 'sample.png')
+    await sharp({ create: { width: 10, height: 10, channels: 3, background: '#abcdef' } }).png().toFile(imagePath)
+    const image = await guest._test.imageData(imagePath)
+    const reply = await guest._test.answer(chat, { number: STRANGER, chat: dm(STRANGER) }, 'What does it say?', [image])
+    assert.match(reply, /7284/)
+    assert.equal(request.model, 'qwen/qwen3.8-27b')
+    assert.ok(request.messages.at(-1).content.some((x) => x.type === 'image_url' && x.image_url.url.startsWith('data:image/jpeg;base64,')))
+    assert.ok(!JSON.stringify(chat.history).includes('base64,'))
+  } finally { globalThis.fetch = oldFetch; delete process.env.GROQ_API_KEY }
+})
+
 test('guest access changes apply immediately and exclude strangers', async () => {
   await guestAccess.setGuestAccess(STRANGER, true)
   assert.equal(await guestAccess.isGuest({ number: STRANGER, isGroup: false }), true)
