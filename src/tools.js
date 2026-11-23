@@ -1,6 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
-import { OWNER } from './config.js'
+import { OWNER, LIMITS } from './config.js'
 import { state, save } from './state.js'
 import * as routines from './routines.js'
 import * as outgoing from './outgoing.js'
@@ -57,6 +57,24 @@ const handlers = {
     if (caption) await sendText(ownerChat(), caption)
     const result = await queueMedia(ownerChat(), real, basename(real))
     return result.ok ? `Sent ${basename(real)} to the owner on WhatsApp. Do not repeat the path in your answer.` : `Not sent: ${result.reason}.`
+  },
+
+  // sangi send-file <number|contact|group> <path>
+  async 'send-file'({ to, path }) {
+    const target = await outgoing.resolveTarget(to)
+    if (target.jid === ownerChat()) throw new Error('Use file to send a file to the owner.')
+    const file = await realpath(String(path || '')).catch(() => '')
+    const info = file && await stat(file).catch(() => null)
+    if (!info?.isFile()) throw new Error('That file is not available.')
+    if (info.size > LIMITS.maxFile) throw new Error('That file is too large to send.')
+    if (outgoing.room(target.jid) === 0) return `Not sent: the hourly limit for ${target.label} is reached.`
+    if (state.settings.approveSends) {
+      const item = await outgoing.ask(ownerChat(), 'file', { to: target.jid, label: target.label, path: file }, `Send ${basename(file)} to ${target.label}.`)
+      cards.push(item)
+      return `Waiting for the owner's yes (#${item.id}). The bot asks them right after your answer. Do not say it was sent.`
+    }
+    const result = await outgoing.deliverFile(target.jid, file)
+    return result.ok ? `Sent ${basename(file)} to ${target.label}.` : `Not sent: ${result.reason}.`
   },
 
   // sangi mp3 <youtube link>

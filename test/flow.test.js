@@ -210,6 +210,23 @@ test('the brain asks to message someone: nothing goes out before yes, and they c
   assert.ok(textsTo(dm(target)).filter((t) => t !== 'Okay, stopped.').length < 5)
 })
 
+test('a file to another person waits for approval and then reaches only that person', async () => {
+  const target = '923222222222'
+  const path = join(mkdtempSync(join(tmpdir(), 'sangi-send-file-')), 'song.mp3')
+  await writeFile(path, 'sample audio')
+  plan = async () => {
+    const result = await tools.run('send-file', { to: target, path })
+    assert.match(result, /Waiting for the owner's yes/)
+    return { items: [['command'], ['text', 'Ready for approval.']] }
+  }
+  await send(textMsg({ from: OWNER, text: 'send this song to 923222222222' }))
+  await until(() => textsTo(dm(OWNER)).some((text) => /Send song.mp3 to \+923222222222/.test(text)))
+  assert.equal(sock.sent.some((item) => item.jid === dm(target) && item.fileName === 'song.mp3'), false)
+  await send(textMsg({ from: OWNER, text: 'yes' }))
+  await until(() => sock.sent.some((item) => item.jid === dm(target) && item.fileName === 'song.mp3'))
+  assert.ok(textsTo(dm(OWNER)).some((text) => /Sent the file to \+923222222222/.test(text)))
+})
+
 test('reminders and scheduled tasks reach the owner', async () => {
   const out = await tools.run('schedule', { kind: 'reminder', when: '+1', text: 'drink water' })
   assert.match(out, /Scheduled #\d+/)

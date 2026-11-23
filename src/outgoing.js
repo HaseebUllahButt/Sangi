@@ -1,6 +1,9 @@
 import { LIMITS, TIMING } from './config.js'
 import { state, save, newId } from './state.js'
 import { sendText } from './wa/send.js'
+import { queueMedia } from './wa/outbox.js'
+import { realpath, stat } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { socket } from './wa/context.js'
 import * as contacts from './wa/contacts.js'
 import { digitsOf, normalize, isGroup, userPart } from './wa/jid.js'
@@ -87,6 +90,16 @@ export async function deliver(to, texts) {
   }
   const reason = q.cancelled ? 'they said stop' : sent < list.length ? 'the hourly send limit is reached' : ''
   return { sent, total: list.length, reason }
+}
+
+export async function deliverFile(to, path) {
+  if (room(to) === 0) return { ok: false, reason: 'the hourly send limit is reached' }
+  const file = await realpath(path).catch(() => '')
+  const info = file && await stat(file).catch(() => null)
+  if (!info?.isFile()) return { ok: false, reason: 'the file is no longer available' }
+  const result = await queueMedia(to, file, basename(file))
+  if (result.ok || result.queued) sentLog.push({ to, at: Date.now() })
+  return result
 }
 
 // A reply of "stop" from someone we are sending to cancels what is left.
