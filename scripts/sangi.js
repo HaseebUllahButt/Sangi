@@ -9,6 +9,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const USAGE = `usage:
   sangi notify <text>                         message the owner now
   sangi file <path> [caption]                 send a file to the owner
+  sangi send-file <number> <path>             send a file to someone (owner approves)
   sangi mp3 <youtube link>                    send that video's audio as MP3
   sangi access add|remove <number>            allow or remove guest access
   sangi access list                           list guest numbers
@@ -43,6 +44,7 @@ let args
 switch (command) {
   case 'notify': args = { text: words.join(' ') }; break
   case 'file': args = { path: words[0] ? resolve(words[0]) : '', caption: words.slice(1).join(' ') }; break
+  case 'send-file': args = { to: words[0], path: words[1] ? resolve(words[1]) : '' }; break
   case 'remind': case 'task':
     name = 'schedule'
     args = { kind: command === 'task' ? 'task' : 'reminder', when: words[0], text: words.slice(1).join(' '), repeat: flags.repeat, to: flags.to, title: flags.title }

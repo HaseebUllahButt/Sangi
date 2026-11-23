@@ -169,6 +169,11 @@ async function settleApproval({ item, approve }) {
       ? `Sent to ${label}.`
       : result.sent ? `Sent ${result.sent} of ${result.total} to ${label}, then stopped: ${result.reason}.` : `Not sent to ${label}: ${result.reason}.`)
   }
+  if (item.kind === 'file') {
+    const { to, label, path } = item.payload
+    const result = await outgoing.deliverFile(to, path)
+    return sendText(chat, result.ok ? `Sent the file to ${label}.` : result.queued ? `The file is queued for ${label}. I will retry sending it.` : `Not sent to ${label}: ${result.reason}.`)
+  }
   if (item.kind === 'routine') {
     try {
       const r = await tools.createRoutine(item.payload)
