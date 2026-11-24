@@ -41,6 +41,19 @@ const handlers = {
     await setGuestAccess(number, action === 'add')
     return `Guest access ${action === 'add' ? 'added' : 'removed'} for +${String(number).replace(/\D/g, '')}. The change is active now.`
   },
+  // Owner-directed local control, never exposed to guest chats.
+  async 'direct-sends'({ enabled }) {
+    state.settings.approveSends = !Boolean(enabled)
+    await save()
+    return enabled ? 'Direct sends are enabled.' : 'Send approvals are enabled.'
+  },
+  async 'confirm-file'({ id }) {
+    const item = outgoing.pendingIn(ownerChat()).find((entry) => entry.id === String(id))
+    if (!item || item.kind !== 'file') throw new Error('No pending file send with that number.')
+    const result = await outgoing.deliverFile(item.payload.to, item.payload.path)
+    if (result.ok || result.queued) await outgoing.settle(item)
+    return result.ok ? `Sent the file to ${item.payload.label}.` : result.queued ? `Queued for ${item.payload.label}; it will retry.` : `Not sent: ${result.reason}.`
+  },
   // sangi notify <text>
   async notify({ text }) {
     if (!String(text || '').trim()) throw new Error('nothing to send')

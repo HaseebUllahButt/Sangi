@@ -227,6 +227,21 @@ test('a file to another person waits for approval and then reaches only that per
   assert.ok(textsTo(dm(OWNER)).some((text) => /Sent the file to \+923222222222/.test(text)))
 })
 
+test('the owner can enable direct sends and confirm a specific pending file', async () => {
+  const target = '923444444444'
+  const path = join(mkdtempSync(join(tmpdir(), 'sangi-direct-file-')), 'track.mp3')
+  await writeFile(path, 'sample audio')
+  const waiting = await tools.run('send-file', { to: target, path })
+  const id = waiting.match(/#(\d+)/)?.[1]
+  assert.ok(id)
+  assert.match(await tools.run('direct-sends', { enabled: true }), /enabled/)
+  assert.match(await tools.run('confirm-file', { id }), /Sent the file/)
+  assert.ok(sock.sent.some((item) => item.jid === dm(target) && item.fileName === 'track.mp3'))
+  assert.match(await tools.run('confirm-file', { id }), /No pending/)
+  assert.equal(stateStore.state.settings.approveSends, false)
+  await tools.run('direct-sends', { enabled: false })
+})
+
 test('reminders and scheduled tasks reach the owner', async () => {
   const out = await tools.run('schedule', { kind: 'reminder', when: '+1', text: 'drink water' })
   assert.match(out, /Scheduled #\d+/)
