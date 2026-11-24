@@ -9,7 +9,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const USAGE = `usage:
   sangi notify <text>                         message the owner now
   sangi file <path> [caption]                 send a file to the owner
-  sangi send-file <number> <path>             send a file to someone (owner approves)
+  sangi send-file <number> <path>             send a file to someone
   sangi mp3 <youtube link>                    send that video's audio as MP3
   sangi access add|remove <number>            allow or remove guest access
   sangi access list                           list guest numbers
