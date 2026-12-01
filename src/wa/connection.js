@@ -2,6 +2,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
 } from '@whiskeysockets/baileys'
 import { mkdir } from 'node:fs/promises'
 import { DIRS, TIMING } from '../config.js'
@@ -66,7 +67,10 @@ async function connect() {
 
   await mkdir(DIRS.creds, { recursive: true })
   const { state, saveCreds } = await useMultiFileAuthState(DIRS.creds)
-  const { version } = await fetchLatestBaileysVersion()
+  const webVersion = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(8_000) })
+  const { version } = webVersion.isLatest
+    ? webVersion
+    : await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(8_000) })
 
   const sock = makeWASocket({
     version,
