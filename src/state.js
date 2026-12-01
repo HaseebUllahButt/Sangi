@@ -10,6 +10,7 @@ const EMPTY = () => ({
   routines: [],    // see routines.js
   approvals: [],   // see outgoing.js
   settings: { approveSends: true },
+  whatsappVersion: null,
   nextId: 1,
 })
 
