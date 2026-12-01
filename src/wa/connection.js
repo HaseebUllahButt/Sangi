@@ -1,8 +1,6 @@
 import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
-  fetchLatestBaileysVersion,
-  fetchLatestWaWebVersion,
 } from '@whiskeysockets/baileys'
 import { mkdir } from 'node:fs/promises'
 import { DIRS, TIMING } from '../config.js'
@@ -13,6 +11,9 @@ import * as identity from './identity.js'
 import * as contacts from './contacts.js'
 import * as outbox from './outbox.js'
 import { showQr, requestPairingCode } from './pairing.js'
+import { resolveVersion, rememberVersion, rejectVersion } from './version.js'
+
+const CLIENT_VERSION_REJECTED = 405
 
 let reconnectTimer = null
 let attempt = 0
@@ -67,10 +68,7 @@ async function connect() {
 
   await mkdir(DIRS.creds, { recursive: true })
   const { state, saveCreds } = await useMultiFileAuthState(DIRS.creds)
-  const webVersion = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(8_000) })
-  const { version } = webVersion.isLatest
-    ? webVersion
-    : await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(8_000) })
+  const version = await resolveVersion()
 
   const sock = makeWASocket({
     version,
@@ -113,6 +111,7 @@ async function connect() {
       identity.adoptSocketUser(sock.user)
       attempt = 0
       log('connected to WhatsApp as', sock.user?.id)
+      rememberVersion(version).catch((err) => log('could not save WhatsApp version:', err.message))
       stayOnline(sock)
       outbox.flush().catch((err) => log('outbox flush error:', err.message))
       Promise.resolve(handlers.onOpen(sock)).catch((err) => log('on open failed:', err.message))
@@ -125,6 +124,10 @@ async function connect() {
         return
       }
       log('connection closed, code:', code)
+      if (code === CLIENT_VERSION_REJECTED) {
+        rejectVersion(version)
+        log(`WhatsApp rejected version ${version.join('.')}; checking for a different version`)
+      }
       scheduleReconnect(`close code ${code}`)
     }
   })
