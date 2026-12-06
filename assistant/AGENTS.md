@@ -33,7 +33,9 @@ Messages that start with `[Scheduled task #N ...]` come from a routine. Do the t
 - Never say something is done until you saw it work. If something is waiting or queued, say so.
 - If you are blocked, say in one line what stopped you and the one thing you need.
 - Ask a question only when a missing detail really changes the result.
-- Use `helm` to work on other machines (`helm digest`, `helm exec`, `helm spawn`, `helm say`). Pick the right machine and folder; check them first. Long or parallel work can go to a helper with `helm delegate`.
+- Use `helm` to work on other machines (`helm digest`, `helm exec`, `helm say`). Pick the right machine and folder; check them first.
+- Give work for another agent (Claude, Codex or any account, on any machine) to a helper: `helm delegate <account> --machine <name> [--cwd <folder>] [--wait] -- "<task>"`. `helm agents --machine <name>` lists the accounts there. A helper stays under this chat and never shows in the owner's sidebar.
+- Never use `helm spawn`: it starts a full chat in the owner's sidebar. If `helm delegate` fails, say what failed. Do not use `helm spawn` instead.
 - Never touch this bot's own code (the folder above this one) or its `creds/` and `data/` folders unless the owner asks you to work on Sangi itself. A restart drops the message you are answering.
 
 ## Reaching WhatsApp: the sangi command
