@@ -89,6 +89,7 @@ async function forwardPending(p, signal) {
   if (p.reason) lines.push(String(p.reason).slice(0, 300))
   lines.push(optionFor(item, true) ? `Reply *yes #${item.id}* to allow or *no #${item.id}* to refuse.` : 'Answer it in the Helm app.')
   await sendText(tools.ownerChat(), lines.join('\n\n'))
+  refreshTyping()
 }
 
 function clearAsk(p) {
@@ -102,13 +103,15 @@ function optionFor(p, approve) {
   return p.options?.find(o => o.role === role) || p.options?.find(o => match.test(o.id))
 }
 
-async function settleHelmAsk({ item, approve }) {
+async function settleHelmAsk({ item, approve }, chat) {
   const option = optionFor(item, approve)
   if (!option) return sendText(tools.ownerChat(), 'Answer that one in the Helm app.')
   clearAsk(item)
+  refreshTyping(chat)
   try {
     await helm.answer(item.sessionId, item.requestId, option.id)
     await sendText(tools.ownerChat(), approve ? 'Allowed.' : 'Refused.')
+    refreshTyping()
   } catch (err) {
     await sendText(tools.ownerChat(), `That question is no longer open (${err.message.slice(0, 80)}).`)
   }
@@ -118,19 +121,29 @@ function header(kind) {
   return `[${kind} · ${nowText()}]`
 }
 
-let typing
-function showTyping() {
-  if (typing) return
-  presence(tools.ownerChat(), 'composing')
-  typing = setInterval(() => presence(tools.ownerChat(), 'composing'), 8000)
-  typing.unref()
-}
+// Chat state goes to the address WhatsApp supplied, which can be a @lid
+// even when ordinary messages are delivered by phone number.
+let typingChat
+let typingTimer
+function refreshTyping(chat = typingChat) {
+  if (!chat) return
+  const { busy, waiting } = inbox.status(KEY, OWNER)
+  const working = busy || waiting || jobs.responding(helmAsks)
+  if (typingChat && (!working || typingChat !== chat)) presence(typingChat, 'paused')
+  if (!working) {
+    clearInterval(typingTimer)
+    typingTimer = null
+    typingChat = null
+    return
+  }
 
-function pauseIfIdle() {
-  if (jobs.active().length || inbox.status(KEY, OWNER).waiting || inbox.busy(KEY)) return
-  clearInterval(typing)
-  typing = null
-  presence(tools.ownerChat(), 'paused')
+  // A new message or an outgoing reply can clear the indicator mid-task.
+  typingChat = chat
+  presence(chat, 'composing')
+  if (!typingTimer) {
+    typingTimer = setInterval(refreshTyping, TIMING.typingRefreshMs)
+    typingTimer.unref()
+  }
 }
 
 // WhatsApp replies can refer to an order or the agent's answer.
@@ -177,7 +190,7 @@ async function launch(task, items) {
     log('task failed:', err.message)
     await sendText(chat, failureText(err), quoted).catch(() => {})
   } finally {
-    pauseIfIdle()
+    refreshTyping()
   }
 }
 
@@ -246,7 +259,7 @@ async function dispatch(key, batch, signal) {
   } finally {
     clearTimeout(timer)
     router.close()
-    setImmediate(pauseIfIdle)
+    setImmediate(refreshTyping)
   }
 }
 
@@ -258,11 +271,14 @@ export const inbox = createInbox({
 
 async function stop(id) {
   const n = jobs.stop(id)
-  if (id) return n ? `Stopped #${id}.` : `#${id} is not running.`
+  if (id) {
+    refreshTyping()
+    return n ? `Stopped #${id}.` : `#${id} is not running.`
+  }
   const pending = held.length
   held = []
   const { stopped, dropped } = await inbox.stop(KEY, OWNER, { force: true })
-  pauseIfIdle()
+  refreshTyping()
   return n || stopped || dropped || pending ? 'Stopped.' : 'Nothing was running.'
 }
 
@@ -393,7 +409,7 @@ export async function handle(msg) {
     if (msg.text.startsWith('!') && (await command(msg)) !== false) return
     const decided = outgoing.decision(tools.ownerChat(), msg.text, helmAsks)
     if (decided?.choices) return sendText(tools.ownerChat(), `Which one? ${decided.choices.join(', ')}. Reply yes or no with the number.`)
-    if (decided) return helmAsks.includes(decided.item) ? settleHelmAsk(decided) : settleApproval(decided)
+    if (decided) return helmAsks.includes(decided.item) ? settleHelmAsk(decided, msg.chat) : settleApproval(decided)
 
     const link = youtube.audioRequest(msg.text)
     if (link) {
@@ -407,9 +423,9 @@ export async function handle(msg) {
     if (target || (busy && outgoing.STOP_WORDS.test(msg.text))) return sendText(tools.ownerChat(), await stop(target?.[1]))
   }
 
-  showTyping()
   const body = content(msg, 'owner').catch(() => ({ text: '[Could not read this message.]', files: [] }))
   inbox.push(KEY, { sender: OWNER, msg, body, bundle: msg.forwarded || msg.kind !== 'text' })
+  refreshTyping(msg.chat)
 }
 
 // ---- routines ---------------------------------------------------------------------
@@ -444,6 +460,6 @@ export async function runRoutine(r) {
     await sendText(r.chat, `Scheduled item #${r.id} (${r.title}) failed: ${failureText(err)}`).catch(() => {})
     throw err
   } finally {
-    pauseIfIdle()
+    refreshTyping()
   }
 }

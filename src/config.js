@@ -79,6 +79,7 @@ export const LIMITS = {
 }
 
 export const TIMING = {
+  typingRefreshMs: 3000,
   burstQuietMs: 180,
   forwardQuietMs: 900,
   burstMaxWaitMs: 3000,

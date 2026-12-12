@@ -27,8 +27,10 @@ export function fakeSocket() {
       sent.push({ jid, ...content })
       return { key: { id: `out-${sent.length}` } }
     },
-    async sendPresenceUpdate() {},
-    async readMessages() {},
+    presence: [],
+    read: [],
+    async sendPresenceUpdate(state, jid) { this.presence.push({ state, jid }) },
+    async readMessages(keys) { this.read.push(...keys) },
     async groupMetadata() { return { subject: 'Test group' } },
     async groupFetchAllParticipating() { return {} },
   }

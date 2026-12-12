@@ -20,6 +20,15 @@ export function markSeen(tasks) {
   }
 }
 
+// Scheduled tasks and requests waiting for the owner's answer should not
+// keep the typing indicator on.
+export function responding(questions) {
+  for (const job of running.values()) {
+    if (!job.scheduled && !questions.some(q => q.sessionId === job.task.sessionId)) return true
+  }
+  return false
+}
+
 export function active() {
   return [...running.values()].map(({ task, start }) =>
     `#${task.id} ${task.title} (${Math.round((Date.now() - start) / 1000)}s)`)
@@ -52,7 +61,7 @@ export function run(task, prepare, onPending, { scheduled = false } = {}) {
   if (!job) {
     const controller = new AbortController()
     const chat = conversation(task, controller.signal, p => onPending(p, controller.signal))
-    job = { task, start: Date.now(), controller, chat, sent: Promise.resolve() }
+    job = { task, scheduled, start: Date.now(), controller, chat, sent: Promise.resolve() }
     running.set(task.id, job)
   }
   if (!scheduled) remember(task)

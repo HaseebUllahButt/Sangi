@@ -37,7 +37,7 @@ const helm = fakeBrain((text, p) => {
   const tasks = Array.from(text.matchAll(/^#(\d+) (.+)$/gm), ([, id, title]) => ({ id, title: title.replace(/ \(running\)$/, '') }))
   return { items: [['text', JSON.stringify(route({ messages, tasks }))]] }
 })
-const { HELM } = await import('../src/config.js')
+const { HELM, TIMING } = await import('../src/config.js')
 HELM.pollMs = 15
 
 const { setSocket } = await import('../src/wa/context.js')
@@ -197,6 +197,7 @@ test('status and stop work while the brain is busy', async () => {
   release()
   await wait(300)
   assert.ok(!textsTo(dm(OWNER)).includes('late answer'))
+  assert.equal(sock.presence.at(-1).state, 'paused')
 })
 
 test('a Helm approval question reaches WhatsApp and "yes" answers it', async () => {
@@ -206,8 +207,11 @@ test('a Helm approval question reaches WhatsApp and "yes" answers it', async () 
   })
   await send(textMsg({ from: OWNER, text: 'clean the build' }))
   await until(() => textsTo(dm(OWNER)).some((t) => t.includes('Run rm -rf build')))
+  assert.equal(sock.presence.at(-1).state, 'paused')
   await send(textMsg({ from: OWNER, text: 'yes' }))
+  assert.equal(sock.presence.at(-1).state, 'composing')
   await until(() => textsTo(dm(OWNER)).includes('Cleaned the build folder.'))
+  assert.equal(sock.presence.at(-1).state, 'paused')
   assert.deepEqual(helm.answered, { id: 's2', requestId: 'r1', decision: { option: 'allow' } })
 })
 
@@ -370,6 +374,7 @@ test('separate orders start together, corrections steer one job, and a third fin
   assert.notEqual(slides.sessionId, poster.sessionId)
   await fromOwner('weather')
   await until(() => textsTo(dm(OWNER)).includes('finished weather'))
+  assert.equal(sock.presence.at(-1).state, 'composing', 'a quick reply keeps typing for the other tasks')
   await fromOwner('use blue')
   await until(() => releases['use blue'])
   assert.equal(delivered().at(-1).p.id, poster.sessionId)
@@ -380,6 +385,7 @@ test('separate orders start together, corrections steer one job, and a third fin
   assert.equal(helm.calls.findLast(c => c.method === 'session.interrupt').p.id, slides.sessionId)
   for (const release of Object.values(releases)) release()
   await until(() => textsTo(dm(OWNER)).includes('finished use blue'))
+  assert.equal(sock.presence.at(-1).state, 'paused')
   assert.ok(!textsTo(dm(OWNER)).includes('finished slides'))
   assert.ok(!textsTo(dm(OWNER)).includes('finished poster'))
 })
@@ -449,4 +455,34 @@ test('a blank decision gets one retry without repeating the order or starting it
   assert.deepEqual(requests.map(m => m.length), [1, 0])
   assert.equal(delivered().length, before + 1)
   assert.doesNotMatch(routed().at(-1), /prepare a study guide|AGENTS\.md/)
+})
+
+test('typing reaches the incoming WhatsApp chat immediately, on follow-up and throughout work', async t => {
+  const jid = '888888888888888@lid'
+  const original = TIMING.typingRefreshMs
+  TIMING.typingRefreshMs = 40
+  t.after(() => { TIMING.typingRefreshMs = original })
+  const first = sock.presence.length
+  let release
+  plan = async () => ({ items: [['text', 'typing test done']], hang: r => { release = r } })
+  route = ({ messages }) => ({ jobs: [{ ids: messages.map(m => m.id), title: 'Notes' }] })
+  for (const text of ['prepare my notes', 'only chapter two']) {
+    const msg = textMsg({ from: OWNER, text })
+    msg.key.remoteJidAlt = msg.key.remoteJid
+    msg.key.remoteJid = jid
+    const before = sock.presence.length
+    await send(msg)
+    assert.equal(sock.read.at(-1).id, msg.key.id)
+    assert.deepEqual(sock.presence[before], { state: 'composing', jid })
+  }
+  await until(() => release)
+  const during = sock.presence.length
+  await until(() => sock.presence.length >= during + 2)
+  assert.ok(sock.presence.slice(first).every(p => p.state === 'composing' && p.jid === jid))
+  release()
+  await until(() => textsTo(dm(OWNER)).includes('typing test done'))
+  assert.deepEqual(sock.presence.at(-1), { state: 'paused', jid })
+  const end = sock.presence.length
+  await wait(100)
+  assert.equal(sock.presence.length, end)
 })
