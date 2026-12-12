@@ -1,5 +1,5 @@
 import './helpers.js'
-import { FRIEND, wait } from './helpers.js'
+import { FRIEND, wait, textMsg } from './helpers.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { parseWhen, nextRun, validRepeat } from '../src/time.js'
@@ -128,4 +128,26 @@ test('a file still uploading is not sent again by the retry loop', async () => {
   assert.deepEqual(await sending, { ok: true })
   assert.deepEqual(sent, ['song.mp3'])
   setSocket(null)
+})
+
+test('a routing mistake cannot drop, duplicate or misdirect an order', async () => {
+  const { plan } = await import('../src/dispatch.js')
+  for (const jobs of [
+    [{ ids: [1], title: 'missing second message' }],
+    [{ ids: [1, 1], title: 'duplicate' }],
+    [{ ids: [1, 2], task: 99 }],
+  ]) assert.throws(() => plan(JSON.stringify({ jobs }), 2, []))
+  const msg = parse(textMsg({ from: FRIEND, text: 'stop', quoted: { isForwarded: true } }))
+  assert.equal(msg.forwarded, true)
+})
+
+test('switching to dispatch keeps the old chat for follow-ups', async () => {
+  const { state } = await import('../src/state.js')
+  const { dispatcher } = await import('../src/brain.js')
+  state.brain = { sessionId: 'old', primed: true }
+  const router = dispatcher()
+  assert.equal(router.dispatcher, true)
+  assert.equal(router.sessionId, undefined)
+  assert.equal(dispatcher(), router)
+  assert.deepEqual(state.tasks.map(t => t.sessionId), ['old'])
 })

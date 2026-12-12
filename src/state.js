@@ -7,6 +7,7 @@ import { readJson, writeJson } from './store.js'
 const EMPTY = () => ({
   version: 2,
   brain: null,     // { sessionId, account, startedAt }
+  tasks: [],       // recent WhatsApp jobs and their Helm chats
   routines: [],    // see routines.js
   approvals: [],   // see outgoing.js
   settings: { approveSends: true },

@@ -4,8 +4,8 @@ import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { randomBytes } from 'node:crypto'
 
-// The link to Helm. Sangi does not run a model itself: it talks to one Helm
-// chat (the assistant's "brain") through Helm's own client code, the same
+// The link to Helm. Sangi does not run a model itself: it talks to Helm
+// chats through Helm's own client code, the same
 // code the `helm` command uses. Helm runs the agent, its tools and its
 // approvals; this file sends a message and reads back the answer.
 
@@ -97,10 +97,10 @@ export async function events(id, since) {
 }
 
 // Sends one message. Returns the message id used to find its turn.
-export async function send(id, text, attachments = []) {
+export async function send(id, text, attachments = [], delivery = 'auto') {
   const { reliableInput } = await load()
   const messageId = randomBytes(16).toString('hex') // Helm wants 32 hex characters
-  await reliableInput((method, params, timeout) => rpc(method, params, timeout), { id, data: text, attachments }, { messageId })
+  await reliableInput((method, params, timeout) => rpc(method, params, timeout), { id, data: text, attachments, delivery }, { messageId })
   return messageId
 }
 
@@ -151,14 +151,20 @@ export function watchTurn(id, messageId, since) {
       if (!start) return { state: 'waiting', text: '', pending, session: sessionInfo }
       const after = seen.filter((e) => e.seq >= start.seq)
       if (after.some((e) => e.type === 'turn.remove' && e.turnId === start.turnId)) return { state: 'stopped', text: '', pending, session: sessionInfo }
-      // The answer turn: the first turn after ours that did any work. Some
-      // agents reuse our turn id; others start their own.
-      const { turns } = fold(after)
-      const ids = [...new Set(after.filter((e) => e.type === 'turn.start').map((e) => e.turnId))]
-      const answerId = ids.find((t) => t !== start.turnId) || start.turnId
-      const turn = turns.find((t) => t.turnId === answerId)
-      const done = after.find((e) => e.type === 'turn.done' && e.turnId === answerId)
-      if (!done) return { state: 'working', text: answerOf(turn), pending, session: sessionInfo }
+      // A correction can join a running answer (turn.accept) or get a new
+      // answer (inputId). A local echo of the next message is never an answer.
+      const linked = after.find(e => e.type === 'turn.start' && e.inputId === start.turnId)
+      const accepted = after.find(e => e.type === 'turn.accept' && e.turnId === start.turnId)
+      const running = accepted && seen.findLast(e => e.type === 'turn.start' && !e.messageId &&
+        e.seq < accepted.seq && !seen.some(d => d.type === 'turn.done' && d.turnId === e.turnId && d.seq < accepted.seq))
+      const legacy = after.find(e => e.type === 'turn.start' && !e.messageId && !e.inputId)
+      const answerId = (linked || running || legacy || start).turnId
+      const done = seen.find(e => e.type === 'turn.done' && e.turnId === answerId)
+      if (!done) return { state: 'working', pending, session: sessionInfo }
+      const first = seen.findIndex(e => e.type === 'turn.start' && e.turnId === answerId)
+      const work = seen.slice(first, seen.indexOf(done) + 1)
+      const { turns } = fold(work.filter(e => e.type !== 'turn.start' || !e.messageId || e.turnId === answerId))
+      const turn = turns.find(t => t.turnId === answerId)
       const state = done.status === 'ok' ? 'done' : done.status === 'interrupted' ? 'stopped' : 'failed'
       return { state, text: answerOf(turn), error: done.error || null, pending, session: sessionInfo }
     },

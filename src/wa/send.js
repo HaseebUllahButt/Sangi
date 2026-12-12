@@ -44,7 +44,12 @@ export function chunk(text, max = LIMITS.maxText) {
 
 export async function sendText(jid, text, quoted) {
   if (!String(text || '').trim()) return
-  for (const part of chunk(text)) await sendMsg(jid, { text: part }, quoted ? { quoted } : undefined)
+  const ids = []
+  for (const part of chunk(text)) {
+    const result = await sendMsg(jid, { text: part }, quoted ? { quoted } : undefined)
+    if (result?.key?.id) ids.push(result.key.id)
+  }
+  return ids
 }
 
 export async function presence(jid, state) {

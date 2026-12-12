@@ -91,6 +91,9 @@ export function parse(m) {
     number: sender.number,
     name: m.pushName || contacts.nameOf(sender.number) || '',
     kind: kindOf(msg),
+    forwarded: Boolean(context.isForwarded || context.forwardingScore),
+    filename: msg.documentMessage?.fileName,
+    thumbnail: msg.imageMessage?.jpegThumbnail,
     text: textOf(msg).trim(),
     mentions: (context.mentionedJid || []).map(normalize),
     quoted: quotedMsg ? {

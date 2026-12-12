@@ -15,7 +15,7 @@ import { log } from './log.js'
 //   3. a person who gets these messages can say "stop" and the rest is dropped
 
 const sentLog = [] // { to, at }
-const queues = new Map() // to -> { cancelled, pending }
+const queues = new Set() // deliveries in progress, including concurrent sends to one person
 
 export const STOP_WORDS = /^\s*(stop+|!stop|stop now|stop it|bas+|bas karo|rehne do|ruk(o|jao)?|enough|never ?mind|cancel( that)?|chup)\s*[.!]*\s*$/i
 
@@ -73,23 +73,30 @@ export async function deliver(to, texts) {
   const list = texts.map((t) => String(t || '').trim()).filter(Boolean).slice(0, LIMITS.sendBurst)
   const allowed = Math.min(list.length, room(to))
   if (allowed === 0) return { sent: 0, total: list.length, reason: 'the hourly send limit is reached' }
-  const q = { cancelled: false }
-  queues.set(to, q)
+  const q = { to, cancelled: false }
+  queues.add(q)
   let sent = 0
   try {
     for (const text of list.slice(0, allowed)) {
       if (q.cancelled) break
       if (sent > 0) await new Promise((r) => setTimeout(r, LIMITS.sendGapMs))
       if (q.cancelled) break
-      await sendText(to, text)
-      sentLog.push({ to, at: Date.now() })
+      if (!room(to)) break
+      const slot = { to, at: Date.now() }
+      sentLog.push(slot)
+      try { await sendText(to, text) } catch (err) { release(slot); throw err }
       sent++
     }
   } finally {
-    if (queues.get(to) === q) queues.delete(to)
+    queues.delete(q)
   }
   const reason = q.cancelled ? 'they said stop' : sent < list.length ? 'the hourly send limit is reached' : ''
   return { sent, total: list.length, reason }
+}
+
+function release(slot) {
+  const i = sentLog.indexOf(slot)
+  if (i >= 0) sentLog.splice(i, 1)
 }
 
 export async function deliverFile(to, path) {
@@ -97,15 +104,21 @@ export async function deliverFile(to, path) {
   const file = await realpath(path).catch(() => '')
   const info = file && await stat(file).catch(() => null)
   if (!info?.isFile()) return { ok: false, reason: 'the file is no longer available' }
-  const result = await queueMedia(to, file, basename(file))
-  if (result.ok || result.queued) sentLog.push({ to, at: Date.now() })
-  return result
+  if (!room(to)) return { ok: false, reason: 'the hourly send limit is reached' }
+  const slot = { to, at: Date.now() }
+  sentLog.push(slot)
+  try {
+    const result = await queueMedia(to, file, basename(file))
+    if (!result.ok && !result.queued) release(slot)
+    return result
+  } catch (err) { release(slot); throw err }
 }
 
 // A reply of "stop" from someone we are sending to cancels what is left.
 export function stopFrom(chatJid, number) {
   let stopped = false
-  for (const [to, q] of queues) {
+  for (const q of queues) {
+    const { to } = q
     const target = userPart(to)
     if (to === chatJid || (number && digitsOf(target) === digitsOf(number))) {
       q.cancelled = true
@@ -140,22 +153,22 @@ export async function ask(chat, kind, payload, summary) {
 }
 
 export function card(item) {
-  return `#${item.id} ${item.summary}\n\nReply *yes* to go ahead or *no* to drop it.`
+  return `#${item.id} ${item.summary}\n\nReply *yes #${item.id}* to go ahead or *no #${item.id}* to drop it.`
 }
 
-const YES = /^\s*(y|yes|yeah|yep|ok|okay|haan|han|ha|ji|sure|send( it)?|go( ahead)?|do it|approve)\s*[.!]*\s*(#?\d+)?\s*$/i
-const NO = /^\s*(n|no|nope|nah|nahi|nai|mat|don'?t|cancel|drop( it)?|reject)\s*[.!]*\s*(#?\d+)?\s*$/i
+const YES = /^\s*(y|yes|yeah|yep|ok|okay|haan|han|ha|ji|sure|send( it)?|go( ahead)?|do it|approve|allow)\s*[.!]*\s*(#?\d+)?\s*$/i
+const NO = /^\s*(n|no|nope|nah|nahi|nai|mat|don'?t|cancel|drop( it)?|reject|deny|refuse)\s*[.!]*\s*(#?\d+)?\s*$/i
 
-// Returns the decision for a yes/no reply, or null if the text is not one.
-export function decision(chat, text) {
-  const pending = pendingIn(chat)
+// Use the same numbers for Helm questions and outgoing messages.
+export function decision(chat, text, questions = []) {
+  const pending = [...pendingIn(chat), ...questions]
   if (!pending.length) return null
   const yes = YES.exec(text)
-  const no = yes ? null : NO.exec(text)
-  if (!yes && !no) return null
-  const wanted = (yes || no)[3]?.replace('#', '')
-  const item = wanted ? pending.find((p) => p.id === wanted) : pending.at(-1)
-  if (!item) return null
+  const match = yes || NO.exec(text)
+  if (!match) return null
+  const wanted = match.at(-1)?.replace('#', '')
+  const item = wanted ? pending.find(p => p.id === wanted) : pending.length === 1 && pending[0]
+  if (!item) return { choices: pending.map(p => '#' + p.id) }
   return { item, approve: Boolean(yes) }
 }
 

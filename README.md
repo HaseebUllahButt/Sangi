@@ -2,25 +2,28 @@
 
 Your personal assistant on WhatsApp, powered by Helm.
 
-You text Sangi. Sangi passes the message to one long-lived Helm chat (the "brain") and sends its answer back to WhatsApp. The brain is a real coding agent in your Helm network, so it can work on any of your machines, run commands, read and write files, browse, and start helpers. You can also open the same chat in the Helm app.
+Sangi reads your WhatsApp messages while other tasks run. A dispatcher groups related messages and gives each separate order to its own agent. A correction goes to the same agent, even during work. If the connection between messages is unclear, Sangi asks and keeps those messages for your answer.
 
-Only you get answers. Everyone else, and every group, is ignored.
+For example, send a picture, a course notice and "make me a quiz sheet". Then ask about train times. You can get the train times while the quiz sheet is still in progress.
+
+The dispatcher and agents use the same Helm account. The defaults are Terra 6.1 and high reasoning. Guests have separate chats without access to the owner's agents.
 
 ## What you can do
 
 | You send | What happens |
 | --- | --- |
-| Any message, voice note, picture or file | The brain gets it and answers |
-| `status` or "still working?" | Says what it is doing, at once |
-| `stop` or `bas karo` | Stops the current work |
-| `!new` | Starts a fresh brain chat |
+| Any message, voice note, picture or file | Sangi groups it with related messages and replies to the order |
+| `status` or "still working?" | Lists running tasks and their numbers |
+| `stop` or `bas karo` | Stops all agent tasks and clears waiting messages |
+| `stop #3` | Stops only task 3 |
+| `!new` | Stops the agents and starts a fresh conversation |
 | `!approval on` / `!approval off` | Ask before it messages anyone for you (on by default) |
-| `yes` / `no` | Answers the open question: a Helm approval, or a message waiting to go out |
+| `yes` / `no` | Answers one open question. Use `yes #3` or `no #3` if several are open |
 
-The brain can also:
+Sangi can also
 - set reminders and repeating jobs ("every morning at 9 check X and tell me"), and list, pause or cancel them;
 - send you files and pictures;
-- message other people for you. It shows you the message first and waits for your yes. Hard limits always apply: 10 messages per request, 30 per hour, 15 per hour to one person. If that person says "stop", the rest is dropped and you are told.
+- message other people for you. With approvals on, it shows you the message and waits for your yes. Hard limits always apply: 10 messages per request, 30 per hour, 15 per hour to one person. If that person says "stop", the rest is dropped and you are told.
 
 It keeps lasting notes about you in `assistant/MEMORY.md` (not in git).
 
@@ -43,10 +46,12 @@ Scan the QR code (WhatsApp > Linked Devices), or set `PAIR_PHONE_NUMBER` to get 
 ```mermaid
 flowchart LR
   WA[Your WhatsApp] --> wa[src/wa: connect, read, send]
-  wa --> chat[src/chat.js: owner only, commands, queue]
-  chat --> brain[src/brain.js]
+  wa --> chat[src/chat.js: intake and controls]
+  chat --> dispatch[src/dispatch.js: group messages]
+  dispatch --> jobs[src/jobs.js: independent tasks]
+  jobs --> brain[src/brain.js]
   brain --> helm[src/helm.js: Helm's own client]
-  helm --> agent[Helm chat on the VM]
+  helm --> agent[Helm agents on the VM]
   agent -- runs --> cli[scripts/sangi.js]
   cli --> bridge[src/bridge.js] --> tools[src/tools.js: files, reminders, sending]
 ```
@@ -55,7 +60,8 @@ flowchart LR
 | --- | --- |
 | `src/wa/` | WhatsApp: connection, pairing, contacts, reading messages, sending, media, voice notes |
 | `src/chat.js` | What happens to each message |
-| `src/inbox.js` | Joins quick messages into one; status and stop |
+| `src/inbox.js`, `src/dispatch.js` | Collects quick messages and checks the dispatcher assigned each one once |
+| `src/jobs.js` | Starts agents, passes on corrections and tracks active work |
 | `src/brain.js`, `src/helm.js` | The Helm chat: start it, send to it, read the answer, answer its questions |
 | `scripts/sangi.js` | The command the brain runs to reach WhatsApp |
 | `src/bridge.js`, `src/tools.js` | What that command can do |

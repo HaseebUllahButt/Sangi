@@ -42,9 +42,8 @@ export const PAIR_PHONE_NUMBER = digits(process.env.PAIR_PHONE_NUMBER)
 export const HELM = {
   // A Helm account on the machine that runs the brain (see `helm agents`).
   account: process.env.HELM_ACCOUNT || 'codex',
-  model: process.env.HELM_MODEL || '',
-  // Thinking level for the brain chat (for example low, medium, high); empty keeps the default.
-  effort: process.env.HELM_EFFORT || '',
+  model: process.env.HELM_MODEL || 'gpt-6.1-terra',
+  effort: process.env.HELM_EFFORT || 'high',
   // Helm permission mode for the brain chat; empty keeps the account default.
   mode: process.env.HELM_MODE || '',
   title: process.env.HELM_TITLE || 'Sangi (WhatsApp)',
@@ -80,7 +79,8 @@ export const LIMITS = {
 }
 
 export const TIMING = {
-  burstQuietMs: 700,
+  burstQuietMs: 180,
+  forwardQuietMs: 900,
   burstMaxWaitMs: 3000,
   approvalTtlMs: 60 * 60_000,
   routineTickMs: 15_000,

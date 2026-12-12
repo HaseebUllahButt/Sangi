@@ -17,10 +17,6 @@ import { setGuestAccess, guestNumbers } from './guest-access.js'
 
 export const ownerChat = () => `${OWNER}@s.whatsapp.net`
 
-// Approval questions raised while a turn runs. chat.js shows them after the
-// answer, so the owner reads the reply first and the question last.
-export const cards = []
-
 export async function createRoutine(draft) {
   const r = routines.create(draft)
   if (draft.toLabel) r.toLabel = draft.toLabel
@@ -83,8 +79,8 @@ const handlers = {
     if (outgoing.room(target.jid) === 0) return `Not sent: the hourly limit for ${target.label} is reached.`
     if (state.settings.approveSends) {
       const item = await outgoing.ask(ownerChat(), 'file', { to: target.jid, label: target.label, path: file }, `Send ${basename(file)} to ${target.label}.`)
-      cards.push(item)
-      return `Waiting for the owner's yes (#${item.id}). The bot asks them right after your answer. Do not say it was sent.`
+      await sendText(ownerChat(), outgoing.card(item))
+      return `Waiting for the owner's yes (#${item.id}). They have the question already. Do not say it was sent.`
     }
     const result = await outgoing.deliverFile(target.jid, file)
     return result.ok ? `Sent ${basename(file)} to ${target.label}.` : `Not sent: ${result.reason}.`
@@ -112,8 +108,8 @@ const handlers = {
         if (state.settings.approveSends) {
           const what = kind === 'task' ? `run "${draft.text}" and send the result` : `send "${draft.text}"`
           const item = await outgoing.ask(ownerChat(), 'routine', draft, `Schedule for ${target.label}: ${what}, ${localText(at)}${rule ? `, repeats ${rule}` : ''}.`)
-          cards.push(item)
-          return `Waiting for the owner's yes (#${item.id}). The bot asks them right after your answer. Do not say it is scheduled.`
+          await sendText(ownerChat(), outgoing.card(item))
+          return `Waiting for the owner's yes (#${item.id}). They have the question already. Do not say it is scheduled.`
         }
       }
     }
@@ -157,8 +153,8 @@ const handlers = {
       const preview = list.map((t) => `> ${t.slice(0, 500)}`).join('\n')
       const item = await outgoing.ask(ownerChat(), 'send', { to: target.jid, label: target.label, texts: list },
         `Send to ${target.label}${list.length > 1 ? ` (${list.length} messages)` : ''}:\n${preview}`)
-      cards.push(item)
-      return `Waiting for the owner's yes (#${item.id}). The bot asks them right after your answer. Do not repeat the message and do not say it was sent.`
+      await sendText(ownerChat(), outgoing.card(item))
+      return `Waiting for the owner's yes (#${item.id}). They have the question already. Do not repeat the message and do not say it was sent.`
     }
     const result = await outgoing.deliver(target.jid, list)
     outgoing.logSend(target.label, result)

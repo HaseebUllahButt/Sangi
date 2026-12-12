@@ -1,8 +1,11 @@
 import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { OWNER, TIMING, LIMITS } from './config.js'
-import { state, save } from './state.js'
+import { state, save, newId } from './state.js'
 import * as outgoing from './outgoing.js'
+import * as jobs from './jobs.js'
+import * as helm from './helm.js'
+import { prompt, plan } from './dispatch.js'
 import * as brain from './brain.js'
 import * as tools from './tools.js'
 import { createInbox } from './inbox.js'
@@ -18,7 +21,7 @@ import { receiveGuest } from './guest-loader.js'
 import { isGuest } from './guest-access.js'
 
 const log = scoped('chat')
-const KEY = 'brain' // one line: everything goes to the one brain chat
+const KEY = 'dispatch'
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -35,7 +38,7 @@ export const isOwner = (msg) => !msg.isGroup && Boolean(OWNER) && sameNumber(msg
 const STATUS = /^\s*(!?status|still (working|there)\??|are you (done|working)\??|kya hua\??|done\??|update\??)\s*$/i
 const HELP = `Just text me. Quick controls:
 status - what I am doing
-stop - stop it
+stop - stop all tasks, or stop #3 for one
 !new - start a fresh conversation
 a YouTube link - I send you the MP3
 !show / !hide - show or hide my chat in the Helm sidebar (now {chat})
@@ -56,104 +59,206 @@ async function attachmentsFor(files) {
   const notes = []
   for (const f of files) {
     const info = await stat(f.path).catch(() => null)
-    if (!info) continue
-    if (total + info.size > LIMITS.maxAttachBytes) {
+    if (!info) {
+      notes.push(`[File no longer available: ${basename(f.path)}]`)
+      continue
+    }
+    const mime = f.mime || mimeFor(f.path)
+    if (total + info.size > LIMITS.maxAttachBytes || (mime.startsWith('image/') && info.size > 8 * 1024 * 1024)) {
       notes.push(`[A file is too big to attach; it is saved on the bot's machine at ${f.path}]`)
       continue
     }
     total += info.size
     const data = (await readFile(f.path)).toString('base64')
-    out.push({ mime: f.mime || mimeFor(f.path), filename: basename(f.path), name: basename(f.path), data })
+    out.push({ mime, filename: basename(f.path), name: basename(f.path), data })
   }
   return { attachments: out, notes }
 }
 
 // ---- the turn ---------------------------------------------------------------
 
-// Approval requests from Helm waiting for the owner's yes or no.
 const helmAsks = []
 
-async function forwardPending(p) {
-  helmAsks.push(p)
-  const allow = (p.options || []).find((o) => o.role === 'allow' || /^allow|^yes|approve/i.test(o.id))
-  const lines = [`The assistant wants to: ${p.title || 'do something that needs your ok'}`]
+async function forwardPending(p, signal) {
+  if (signal.aborted) return
+  const item = { ...p, id: newId() }
+  helmAsks.push(item)
+  signal.addEventListener('abort', () => clearAsk(item), { once: true })
+  const lines = [`#${item.id} ${p.title || 'This needs your OK.'}`]
   if (p.detail) lines.push(String(p.detail).slice(0, 600))
   if (p.reason) lines.push(String(p.reason).slice(0, 300))
-  lines.push(allow ? 'Reply *yes* to allow or *no* to refuse.' : 'Answer it in the Helm app.')
+  lines.push(optionFor(item, true) ? `Reply *yes #${item.id}* to allow or *no #${item.id}* to refuse.` : 'Answer it in the Helm app.')
   await sendText(tools.ownerChat(), lines.join('\n\n'))
 }
 
-async function settleHelmAsk(text) {
-  const p = helmAsks.at(-1)
-  if (!p) return false
-  const yes = /^\s*(y|yes|ok|okay|haan|han|ha|ji|sure|allow|go( ahead)?|do it)\s*[.!]*\s*$/i.test(text)
-  const no = /^\s*(n|no|nope|nah|nahi|nai|mat|deny|don'?t|refuse)\s*[.!]*\s*$/i.test(text)
-  if (!yes && !no) return false
-  const options = p.options || []
-  const pick = yes
-    ? options.find((o) => o.role === 'allow') || options.find((o) => /allow|yes|approve/i.test(o.id))
-    : options.find((o) => o.role === 'deny') || options.find((o) => /deny|no|reject/i.test(o.id))
-  if (!pick) return false
-  helmAsks.pop()
+function clearAsk(p) {
+  const index = helmAsks.indexOf(p)
+  if (index >= 0) helmAsks.splice(index, 1)
+}
+
+function optionFor(p, approve) {
+  const role = approve ? 'allow' : 'deny'
+  const match = approve ? /^(allow|yes|approve)/i : /^(deny|no|reject)/i
+  return p.options?.find(o => o.role === role) || p.options?.find(o => match.test(o.id))
+}
+
+async function settleHelmAsk({ item, approve }) {
+  const option = optionFor(item, approve)
+  if (!option) return sendText(tools.ownerChat(), 'Answer that one in the Helm app.')
+  clearAsk(item)
   try {
-    await brain.answer(p.sessionId, p.requestId, pick.id)
-    await sendText(tools.ownerChat(), yes ? 'Allowed.' : 'Refused.')
+    await helm.answer(item.sessionId, item.requestId, option.id)
+    await sendText(tools.ownerChat(), approve ? 'Allowed.' : 'Refused.')
   } catch (err) {
     await sendText(tools.ownerChat(), `That question is no longer open (${err.message.slice(0, 80)}).`)
   }
-  return true
 }
 
 function header(kind) {
   return `[${kind} · ${nowText()}]`
 }
 
-async function respond(key, batch, signal) {
-  const chat = tools.ownerChat()
-  const parts = []
-  const files = []
-  for (const item of batch) {
-    markRead(item.msg.key)
-    const body = await content(item.msg, 'owner')
-    if (body.text) parts.push(body.text)
-    files.push(...body.files)
-  }
-  if (!parts.length && !files.length) return
-  const { attachments, notes } = await attachmentsFor(files)
-  const text = [header('WhatsApp from the owner'), ...parts, ...notes].join('\n')
+let typing
+function showTyping() {
+  if (typing) return
+  presence(tools.ownerChat(), 'composing')
+  typing = setInterval(() => presence(tools.ownerChat(), 'composing'), 8000)
+  typing.unref()
+}
 
-  await presence(chat, 'composing')
-  const typing = setInterval(() => presence(chat, 'composing'), 8000)
-  tools.cards.length = 0
+function pauseIfIdle() {
+  if (jobs.active().length || inbox.status(KEY, OWNER).waiting || inbox.busy(KEY)) return
+  clearInterval(typing)
+  typing = null
+  presence(tools.ownerChat(), 'paused')
+}
+
+// WhatsApp replies can refer to an order or the agent's answer.
+const references = new Map()
+function link(task, ids) {
+  for (const id of ids) if (id) references.set(id, task.id)
+  while (references.size > 500) references.delete(references.keys().next().value)
+}
+
+// Start downloads at intake. Routing uses captions and quote hints so a slow
+// file download cannot hold up an unrelated order.
+async function describe({ msg, body }, index) {
+  return {
+    id: index + 1, held: index < held.length || undefined, kind: msg.kind, forwarded: msg.forwarded || undefined,
+    filename: msg.filename, text: msg.kind === 'voice' ? (await body).text : msg.text,
+    quote: msg.quoted ? { task: references.get(msg.quoted.id), kind: msg.quoted.kind, text: msg.quoted.text.slice(0, 500) } : undefined,
+  }
+}
+
+async function prepare(items) {
+  const bodies = await Promise.all(items.map(i => i.body))
+  const { attachments, notes } = await attachmentsFor(bodies.flatMap(b => b.files))
+  const parts = bodies.map((body, n) => {
+    const label = items[n].msg.forwarded ? '[Forwarded material]' : items[n - 1]?.msg.forwarded ? '[Owner]' : ''
+    const files = body.files.map(f => `[File: ${basename(f.path)}]`)
+    return [label, body.text, ...files].filter(Boolean).join('\n')
+  })
+  return { text: [header('WhatsApp from the owner'), ...parts, ...notes].join('\n'), attachments }
+}
+
+async function launch(task, items) {
+  const chat = tools.ownerChat()
+  const quoted = items.at(-1).msg.raw
   try {
-    const r = await brain.ask(text, { attachments, signal, onPending: forwardPending })
-    if (signal.aborted || r.state === 'stopped') return
-    if (r.state === 'failed') {
-      if (r.text) await sendText(chat, r.text)
-      await sendText(chat, failureText(r.error || 'the assistant stopped with an error'))
-    } else if (r.text) {
-      await sendText(chat, r.text)
-    } else if (!tools.cards.length) {
-      await sendText(chat, 'Done, nothing to add.')
+    link(task, items.map(item => item.msg.id))
+    const result = jobs.run(task, () => prepare(items), forwardPending)
+    if (!result) return
+    const r = await result
+    if (r.state === 'stopped') return
+    if (r.text) link(task, await sendText(chat, r.text, quoted))
+    if (r.state === 'failed') await sendText(chat, failureText(r.error), quoted)
+    else if (!r.text) await sendText(chat, 'I got no answer for that one.', quoted)
+  } catch (err) {
+    log('task failed:', err.message)
+    await sendText(chat, failureText(err), quoted).catch(() => {})
+  } finally {
+    pauseIfIdle()
+  }
+}
+
+let held = []
+async function dispatch(key, batch, signal) {
+  const items = [...held, ...batch]
+  const chat = tools.ownerChat()
+  const select = ids => items.filter((_, i) => ids.includes(i + 1))
+  const thread = brain.dispatcher()
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error('dispatch timeout')), 30_000)
+  const routing = AbortSignal.any([signal, controller.signal])
+  const router = brain.conversation(thread, routing, () => { throw Error('dispatcher requested a tool') })
+  try {
+    const tasks = jobs.recent()
+    const decide = async () => {
+      const messages = await Promise.all(items.map(describe))
+      routing.throwIfAborted()
+      // Use WhatsApp's small previews when available. The worker gets the originals.
+      const previews = []
+      for (const [i, { msg }] of items.entries()) {
+        const bytes = msg.thumbnail
+        if (!bytes || bytes.length > 128 * 1024 || bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) continue
+        const filename = `message-${i + 1}.jpg`
+        messages[i].preview = filename
+        previews.push({ filename, name: filename, mime: 'image/jpeg', data: Buffer.from(bytes).toString('base64') })
+      }
+      await router.send(prompt(messages, tasks), previews)
+      return router.result()
     }
-    for (const item of tools.cards.splice(0)) await sendText(chat, outgoing.card(item))
+    const cancelled = new Promise((_, reject) => {
+      routing.addEventListener('abort', () => reject(routing.reason), { once: true })
+    })
+    const r = await Promise.race([decide(), cancelled])
+    routing.throwIfAborted()
+    if (r.state !== 'done') throw Error(r.error || r.state)
+    clearTimeout(timer)
+    router.close()
+    let route
+    try {
+      route = plan(r.text, items.length, tasks)
+    } catch (err) {
+      log('invalid route:', err.message)
+      held = items
+      await sendText(chat, 'Which messages go together? I still have them.')
+      return
+    }
+    held = select(route.hold)
+    const previous = new Map(state.tasks.map(t => [t.id, t]))
+    for (const job of route.jobs) {
+      const task = job.task == null ? jobs.newTask(job.title) : previous.get(String(job.task))
+      launch(task, select(job.ids))
+    }
+    if (route.reply) await sendText(chat, route.reply)
   } catch (err) {
     if (signal.aborted) return
-    log('turn failed:', err.message)
+    controller.abort()
+    log('dispatch failed:', err.message)
     await sendText(chat, failureText(err)).catch(() => {})
   } finally {
-    clearInterval(typing)
-    presence(chat, 'paused')
-    // Questions only stay open while their turn runs.
-    helmAsks.length = 0
+    clearTimeout(timer)
+    router.close()
+    setImmediate(pauseIfIdle)
   }
 }
 
 export const inbox = createInbox({
-  run: async (key, batch, signal) => (batch[0].run ? batch[0].run(signal) : respond(key, batch, signal)),
-  cancel: async () => brain.stop(),
-  report: (err) => log('inbox error:', err?.stack || err?.message),
+  run: dispatch,
+  cancel: async () => {},
+  report: err => log('inbox error:', err.message),
 })
+
+async function stop(id) {
+  const n = jobs.stop(id)
+  if (id) return n ? `Stopped #${id}.` : `#${id} is not running.`
+  const pending = held.length
+  held = []
+  const { stopped, dropped } = await inbox.stop(KEY, OWNER, { force: true })
+  pauseIfIdle()
+  return n || stopped || dropped || pending ? 'Stopped.' : 'Nothing was running.'
+}
 
 // ---- approvals for sending ----------------------------------------------------
 
@@ -193,12 +298,10 @@ async function command(msg) {
   switch ((name || '').toLowerCase()) {
     case 'help': return reply(HELP.replace('{approval}', state.settings.approveSends ? 'on' : 'off').replace('{chat}', brain.visible() ? 'shown' : 'hidden'))
     case 'status': return reply(await statusText())
-    case 'stop': {
-      const { stopped, dropped } = await inbox.stop(KEY, OWNER, { force: true })
-      return reply(stopped || dropped ? 'Stopped.' : 'Nothing was running.')
-    }
+    case 'stop': return reply(arg && !/^#?\d+$/.test(arg) ? 'Use stop or stop #3.' : await stop(arg.replace('#', '')))
     case 'new': case 'reset': {
-      await inbox.stop(KEY, OWNER, { force: true })
+      await stop()
+      references.clear()
       await brain.fresh()
       return reply('Fresh start. The next message opens a new chat in Helm. What I keep in my memory file stays.')
     }
@@ -217,17 +320,16 @@ async function command(msg) {
   }
 }
 
-async function statusText() {
+function statusText() {
   const s = inbox.status(KEY, OWNER)
-  let line = s.busy ? `Working on it, ${s.seconds}s so far.` : 'Nothing running.'
-  if (s.waiting) line += ` ${s.waiting} more message(s) waiting.`
-  try {
-    const b = await brain.status()
-    if (b?.pending) line += ` ${b.pending} question(s) wait for your answer.`
-  } catch (err) {
-    line += ` (Helm did not answer: ${err.message.slice(0, 80)})`
+  const lines = jobs.active()
+  if (s.busy || s.waiting) lines.push('Reading your messages.')
+  if (held.length) lines.push(`Waiting for clarification on ${held.length} message(s).`)
+  if (!lines.length) lines.push('Nothing running.')
+  for (const p of [...helmAsks, ...outgoing.pendingIn(tools.ownerChat())]) {
+    lines.push(`#${p.id} needs your answer. ${p.title || p.summary}`)
   }
-  return line
+  return lines.join('\n')
 }
 
 // ---- YouTube to MP3 --------------------------------------------------------------
@@ -235,7 +337,6 @@ async function statusText() {
 // Runs beside the brain, so a download never blocks the chat.
 async function sendMp3(msg, url) {
   const chat = tools.ownerChat()
-  markRead(msg.key)
   await react(msg.key, '⏳')
   try {
     const { file, name } = await youtube.toMp3(url)
@@ -253,16 +354,19 @@ async function sendMp3(msg, url) {
 
 export async function onMessages({ messages, type }) {
   if (type !== 'notify' && type !== 'append') return
+  const guests = []
   for (const raw of messages || []) {
     try {
       const msg = parse(raw)
       if (!msg || msg.fromMe || !firstTime(msg.id)) continue
       if (Date.now() - msg.at > TIMING.offlineMaxAgeMs) continue
-      await handle(msg)
+      if (isOwner(msg) || outgoing.STOP_WORDS.test(msg.text)) await handle(msg)
+      else guests.push(msg)
     } catch (err) {
       log('message failed:', err.stack || err.message)
     }
   }
+  for (const msg of guests) await handle(msg).catch(err => log('guest message failed:', err.message))
 }
 
 export async function handle(msg) {
@@ -278,34 +382,33 @@ export async function handle(msg) {
     return
   }
 
-  if (msg.text.startsWith('!') && (await command(msg)) !== false) return
-  if (await settleHelmAsk(msg.text)) return
-  const decided = outgoing.decision(tools.ownerChat(), msg.text)
-  if (decided) return settleApproval(decided)
-
-  const link = youtube.audioRequest(msg.text)
-  if (link) {
-    sendMp3(msg, link).catch((err) => log('mp3 error:', err.message))
-    return
-  }
-
-  const s = inbox.status(KEY, OWNER)
-  if (STATUS.test(msg.text) && (s.busy || /status/i.test(msg.text))) return sendText(tools.ownerChat(), await statusText())
-  if (outgoing.STOP_WORDS.test(msg.text) && (s.busy || s.waiting)) {
-    const { stopped, dropped } = await inbox.stop(KEY, OWNER, { force: true })
-    if (stopped || dropped) return sendText(tools.ownerChat(), 'Stopped.')
-  }
-
-  // Show at once that the message arrived: blue ticks and "typing...".
   markRead(msg.key)
-  presence(tools.ownerChat(), 'composing')
-  inbox.push(KEY, { sender: OWNER, msg })
+  if (!msg.forwarded && msg.kind === 'text') {
+    if (msg.text.startsWith('!') && (await command(msg)) !== false) return
+    const decided = outgoing.decision(tools.ownerChat(), msg.text, helmAsks)
+    if (decided?.choices) return sendText(tools.ownerChat(), `Which one? ${decided.choices.join(', ')}. Reply yes or no with the number.`)
+    if (decided) return helmAsks.includes(decided.item) ? settleHelmAsk(decided) : settleApproval(decided)
+
+    const link = youtube.audioRequest(msg.text)
+    if (link) {
+      sendMp3(msg, link).catch(err => log('mp3 error:', err.message))
+      return
+    }
+    const s = inbox.status(KEY, OWNER)
+    const busy = s.busy || s.waiting || jobs.active().length || held.length
+    if (STATUS.test(msg.text) && (busy || /status/i.test(msg.text))) return sendText(tools.ownerChat(), statusText())
+    const target = /^stop\s+#?(\d+)$/i.exec(msg.text)
+    if (target || (busy && outgoing.STOP_WORDS.test(msg.text))) return sendText(tools.ownerChat(), await stop(target?.[1]))
+  }
+
+  showTyping()
+  const body = content(msg, 'owner').catch(() => ({ text: '[Could not read this message.]', files: [] }))
+  inbox.push(KEY, { sender: OWNER, msg, body, bundle: msg.forwarded || msg.kind !== 'text' })
 }
 
 // ---- routines ---------------------------------------------------------------------
 
-// Runs one scheduled item. A task goes through the same line as chat
-// messages, so it never talks over a conversation in progress.
+// Scheduled work also gets a separate agent.
 export async function runRoutine(r) {
   const toOther = r.to !== r.chat
   const send = async (text) => {
@@ -317,34 +420,24 @@ export async function runRoutine(r) {
     await send(toOther ? r.text : `Reminder: ${r.text}`)
     return 'sent'
   }
-  return new Promise((resolve, reject) => {
-    inbox.push(KEY, {
-      sender: `routine:${r.id}`,
-      alone: true,
-      onDrop: () => resolve('stopped before it ran'),
-      run: async (signal) => {
-        try {
-          tools.cards.length = 0
-          const prompt = [
-            header(`Scheduled task #${r.id} (${r.title}${r.repeat ? `, repeats ${r.repeat}` : ''})`),
-            r.text,
-            toOther ? `Your answer goes to ${r.toLabel || r.to}, not to the owner. Write it for them.` : 'Your answer goes to the owner on WhatsApp.',
-            'If the task says to speak up only when something matters and nothing does, answer exactly NOTHING.',
-          ].join('\n')
-          const res = await brain.ask(prompt, { signal, onPending: forwardPending })
-          for (const item of tools.cards.splice(0)) await sendText(r.chat, outgoing.card(item))
-          if (res.state === 'stopped') return resolve('stopped')
-          if (res.state !== 'done') throw new Error(res.error || res.state)
-          if (!res.text || /^NOTHING\.?$/.test(res.text.trim())) return resolve('nothing to report')
-          await send(res.text)
-          resolve('sent')
-        } catch (err) {
-          await sendText(r.chat, `Scheduled item #${r.id} (${r.title}) failed: ${failureText(err)}`).catch(() => {})
-          reject(err)
-        } finally {
-          helmAsks.length = 0
-        }
-      },
-    })
-  })
+  const text = [
+    header(`Scheduled task #${r.id} (${r.title}${r.repeat ? `, repeats ${r.repeat}` : ''})`),
+    r.text,
+    toOther ? `Your answer goes to ${r.toLabel || r.to}, not to the owner. Write it for them.` : 'Your answer goes to the owner on WhatsApp.',
+    'If the task says to speak up only when something matters and nothing does, answer exactly NOTHING.',
+  ].join('\n')
+  try {
+    const task = jobs.newTask(r.title || 'Scheduled task')
+    const res = await jobs.run(task, () => ({ text }), forwardPending, { scheduled: true })
+    if (res.state === 'stopped') return 'stopped'
+    if (res.state !== 'done') throw new Error(res.error || res.state)
+    if (!res.text || /^NOTHING\.?$/.test(res.text.trim())) return 'nothing to report'
+    await send(res.text)
+    return 'sent'
+  } catch (err) {
+    await sendText(r.chat, `Scheduled item #${r.id} (${r.title}) failed: ${failureText(err)}`).catch(() => {})
+    throw err
+  } finally {
+    pauseIfIdle()
+  }
 }

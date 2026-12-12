@@ -27,7 +27,17 @@ chmodSync(fakeYtdlp, 0o755)
 process.env.YTDLP_BIN = fakeYtdlp
 process.env.YTDLP_GEO_PROXY = 'socks5://127.0.0.1:9'
 let plan = async () => ({ items: [['text', 'ok']] })
-const helm = fakeBrain((text, p) => plan(text, p))
+const isRoute = text => text.startsWith('[Sangi dispatcher]')
+let route = ({ messages, tasks }) => ({
+  jobs: [{ ids: messages.map(m => m.id), ...(tasks[0] ? { task: tasks[0].id } : { title: 'Weather' }) }],
+})
+const helm = fakeBrain((text, p) => {
+  if (!isRoute(text)) return plan(text, p)
+  const input = JSON.parse(text.split('\n').find(line => line.startsWith('{"tasks":')))
+  return { items: [['text', JSON.stringify(route(input))]] }
+})
+const { HELM } = await import('../src/config.js')
+HELM.pollMs = 15
 
 const { setSocket } = await import('../src/wa/context.js')
 const identity = await import('../src/wa/identity.js')
@@ -46,14 +56,18 @@ await stateStore.load()
 const dm = (n) => `${n}@s.whatsapp.net`
 const textsTo = (jid) => sock.sent.filter((s) => s.jid === jid && s.text).map((s) => s.text)
 const send = (m) => chat.onMessages({ type: 'notify', messages: [m] })
-const delivered = () => helm.calls.filter((c) => c.method === 'session.deliver')
+const delivered = () => helm.calls.filter((c) => c.method === 'session.deliver' && !isRoute(c.p.data))
 
 test('the owner gets the answer from the Helm chat, without the narration', async () => {
   plan = async () => ({ items: [['text', 'let me check'], ['command'], ['text', 'Lahore is 24C.']] })
   await send(textMsg({ from: OWNER, text: 'weather lahore?' }))
   await until(() => textsTo(dm(OWNER)).length === 1)
   assert.deepEqual(textsTo(dm(OWNER)), ['Lahore is 24C.'])
-  const start = helm.sessions[0]
+  const start = helm.sessions[1]
+  for (const { params } of helm.sessions) {
+    assert.equal(params.model, 'gpt-6.1-terra')
+    assert.equal(params.effort, 'high')
+  }
   assert.equal(start.params.profileId, 'codex')
   assert.equal(start.params.cwd, process.env.ASSISTANT_DIR)
   assert.match(delivered()[0].p.data, /^\[WhatsApp from the owner · .+\]\nweather lahore\?\n\n\[Your memory notes \(MEMORY\.md\), for this whole chat\]\n/)
@@ -63,8 +77,8 @@ test('the same Helm chat is reused for the next message', async () => {
   plan = async () => ({ items: [['text', 'yes']] })
   await send(textMsg({ from: OWNER, text: 'and tomorrow?' }))
   await until(() => textsTo(dm(OWNER)).length === 2)
-  assert.equal(helm.sessions.length, 1)
-  assert.equal(delivered().at(-1).p.id, 's1')
+  assert.equal(helm.sessions.length, 2)
+  assert.equal(delivered().at(-1).p.id, 's2')
   assert.doesNotMatch(delivered().at(-1).p.data, /memory notes/)
   assert.equal(helm.sessions[0].archived, true, 'the chat is hidden from the sidebar but still used')
 })
@@ -170,7 +184,7 @@ test('status and stop work while the brain is busy', async () => {
   await send(textMsg({ from: OWNER, text: 'do a long thing' }))
   await until(() => release)
   await send(textMsg({ from: OWNER, text: 'still working?' }))
-  await until(() => textsTo(dm(OWNER)).some((t) => t.startsWith('Working on it')))
+  await until(() => textsTo(dm(OWNER)).some((t) => t.includes('#1 Weather')))
   await send(textMsg({ from: OWNER, text: 'stop' }))
   await until(() => textsTo(dm(OWNER)).includes('Stopped.'))
   assert.ok(helm.calls.some((c) => c.method === 'session.interrupt'))
@@ -188,7 +202,7 @@ test('a Helm approval question reaches WhatsApp and "yes" answers it', async () 
   await until(() => textsTo(dm(OWNER)).some((t) => t.includes('Run rm -rf build')))
   await send(textMsg({ from: OWNER, text: 'yes' }))
   await until(() => textsTo(dm(OWNER)).includes('Cleaned the build folder.'))
-  assert.deepEqual(helm.answered, { id: 's1', requestId: 'r1', decision: { option: 'allow' } })
+  assert.deepEqual(helm.answered, { id: 's2', requestId: 'r1', decision: { option: 'allow' } })
 })
 
 test('the brain asks to message someone: nothing goes out before yes, and they can say stop', async () => {
@@ -199,9 +213,9 @@ test('the brain asks to message someone: nothing goes out before yes, and they c
     return { items: [['command'], ['text', 'Ready when you say yes.']] }
   }
   await send(textMsg({ from: OWNER, text: 'text 923111111111 five lines' }))
-  await until(() => textsTo(dm(OWNER)).some((t) => /Reply \*yes\* to go ahead/.test(t)))
+  await until(() => textsTo(dm(OWNER)).includes('Ready when you say yes.'))
   const owner = textsTo(dm(OWNER))
-  assert.ok(owner.indexOf('Ready when you say yes.') < owner.findIndex((t) => /Reply \*yes\* to go ahead/.test(t)), 'answer first, question last')
+  assert.ok(owner.some(t => /Reply \*yes #\d+\* to go ahead/.test(t)))
   assert.deepEqual(textsTo(dm(target)), [])
   send(textMsg({ from: OWNER, text: 'yes' }))
   await until(() => textsTo(dm(target)).length >= 1)
@@ -269,12 +283,13 @@ test('a quiet routine sends nothing', async () => {
 })
 
 test('!new starts a fresh Helm chat', async () => {
+  const count = helm.sessions.length
   await send(textMsg({ from: OWNER, text: '!new' }))
   await until(() => textsTo(dm(OWNER)).some((t) => t.startsWith('Fresh start')))
   plan = async () => ({ items: [['text', 'hi again']] })
   await send(textMsg({ from: OWNER, text: 'hi' }))
   await until(() => textsTo(dm(OWNER)).includes('hi again'))
-  assert.equal(helm.sessions.length, 2)
+  assert.equal(helm.sessions.length, count + 2)
 })
 
 test('a failed turn says so plainly', async () => {
@@ -315,4 +330,90 @@ test('changed rules reach a chat that is already running', async () => {
   await send(textMsg({ from: OWNER, text: 'two' }))
   await until(() => textsTo(dm(OWNER)).filter((t) => t === 'noted').length === 2)
   assert.doesNotMatch(delivered().at(-1).p.data, /rules/, 'only once')
+})
+
+test('separate orders start together, corrections steer one job, and a third finishes first', async () => {
+  const fromOwner = text => send(textMsg({ from: OWNER, text }))
+  const releases = {}
+  route = ({ messages, tasks }) => {
+    const name = messages[0].text
+    if (name === 'use blue') return { jobs: [{ ids: [1], task: tasks.find(t => t.title === 'poster').id }] }
+    return { jobs: messages.map(m => ({ ids: [m.id], title: m.text })) }
+  }
+  plan = async text => {
+    const name = text.split('\n')[1]
+    return { items: [['text', 'finished ' + name]], hang: name === 'weather' ? null : r => { releases[name] = r } }
+  }
+  await fromOwner('poster')
+  await fromOwner('slides')
+  await until(() => releases.poster && releases.slides)
+  const [slides, poster] = stateStore.state.tasks
+  assert.notEqual(slides.sessionId, poster.sessionId)
+  await fromOwner('weather')
+  await until(() => textsTo(dm(OWNER)).includes('finished weather'))
+  await fromOwner('use blue')
+  await until(() => releases['use blue'])
+  assert.equal(delivered().at(-1).p.id, poster.sessionId)
+  assert.equal(delivered().at(-1).p.delivery, 'steer')
+  await fromOwner('status')
+  assert.match(textsTo(dm(OWNER)).at(-1), /poster.*\n.*slides/)
+  await fromOwner('stop #' + slides.id)
+  assert.equal(helm.calls.findLast(c => c.method === 'session.interrupt').p.id, slides.sessionId)
+  for (const release of Object.values(releases)) release()
+  await until(() => textsTo(dm(OWNER)).includes('finished use blue'))
+  assert.ok(!textsTo(dm(OWNER)).includes('finished slides'))
+  assert.ok(!textsTo(dm(OWNER)).includes('finished poster'))
+})
+
+test('clarification keeps a large forwarded bundle, including a picture, away from unrelated work', async () => {
+  const path = join(process.env.ASSISTANT_DIR, 'quiz.png')
+  await writeFile(path, 'image content')
+  const before = delivered().length
+  let input
+  route = data => {
+    input = data.messages
+    if (input[0].held) return { jobs: [{ ids: input.map(m => m.id), title: 'Quiz' }] }
+    return { jobs: [{ ids: [11], title: 'Train' }], hold: input.slice(0, 10).map(m => m.id), reply: 'What do you need from these?' }
+  }
+  plan = async () => ({ items: [['text', 'sent to worker']] })
+  for (let n = 1; n <= 10; n++) {
+    const text = 'forward ' + n
+    const files = n === 2 ? [{ path, mime: 'image/png' }] : []
+    chat.inbox.push('dispatch', { sender: OWNER, msg: { kind: files.length ? 'image' : 'text', forwarded: true, text }, body: Promise.resolve({ text, files }) })
+  }
+  await send(textMsg({ from: OWNER, text: 'train times?' }))
+  await until(() => delivered().length > before)
+  assert.equal(input[1].kind, 'image')
+  assert.ok(input[1].forwarded)
+  assert.equal(delivered().at(-1).p.attachments.length, 0)
+  assert.doesNotMatch(delivered().at(-1).p.data, /forward 1/)
+  assert.ok(textsTo(dm(OWNER)).includes('What do you need from these?'))
+  await send(textMsg({ from: OWNER, text: 'prep sheet please' }))
+  await until(() => textsTo(dm(OWNER)).filter(t => t === 'sent to worker').length === 2)
+  const quiz = delivered().at(-1).p
+  assert.equal(quiz.attachments[0].data, Buffer.from('image content').toString('base64'))
+  assert.match(quiz.data, /forward 1.*quiz.png.*forward 10.*prep sheet please/s)
+  assert.doesNotMatch(quiz.data, /train times/)
+})
+
+test('two concurrent permissions require a number and closing one leaves the other open', async () => {
+  route = ({ messages }) => ({ jobs: messages.map(m => ({ ids: [m.id], title: m.text })) })
+  plan = async text => {
+    const name = text.split('\n')[1]
+    return { pending: [{ requestId: name, title: 'Approve ' + name, options: [{ id: 'deny' }, { id: 'allow' }] }], items: [['text', 'closed ' + name]] }
+  }
+  const owner = text => send(textMsg({ from: OWNER, text }))
+  await owner('red')
+  await owner('green')
+  const question = name => textsTo(dm(OWNER)).find(t => t.includes('Approve ' + name))
+  await until(() => question('red') && question('green'))
+  await owner('yes')
+  assert.match(textsTo(dm(OWNER)).at(-1), /Which one/)
+  await owner('yes ' + question('red').split(' ')[0])
+  assert.equal(helm.answered.requestId, 'red')
+  await until(() => textsTo(dm(OWNER)).includes('closed red'))
+  await owner('no')
+  assert.equal(helm.answered.requestId, 'green')
+  assert.equal(helm.answered.decision.option, 'deny')
+  await until(() => textsTo(dm(OWNER)).includes('closed green'))
 })

@@ -1,9 +1,7 @@
 import { TIMING } from './config.js'
 
-// One line per conversation. Messages that arrive close together from the
-// same person become one request ("get assignments" + "only overdue").
-// While a request runs, new messages wait and go together in the next one.
-// "status" and "stop" never wait in line.
+// Collect short bursts for the dispatcher. It groups orders by meaning.
+// Only routing runs in this queue. Agents run independently in jobs.js.
 
 export function createInbox({ run, cancel, report = () => {} }) {
   const lines = new Map() // key -> line
@@ -17,7 +15,7 @@ export function createInbox({ run, cancel, report = () => {} }) {
     if (!l.waiting.length) return []
     const first = l.waiting[0]
     let n = 1
-    while (n < l.waiting.length && n < 8 && l.waiting[n].sender === first.sender && !l.waiting[n].alone && !first.alone) n++
+    while (n < l.waiting.length && l.waiting[n].sender === first.sender && !l.waiting[n].alone && !first.alone) n++
     return l.waiting.splice(0, n)
   }
 
@@ -35,7 +33,7 @@ export function createInbox({ run, cancel, report = () => {} }) {
       if (!controller.signal.aborted) report(err)
     } finally {
       l.busy = null
-      if (l.waiting.length) schedule(key, 0)
+      if (l.waiting.length) schedule(key, Math.max(0, l.readyAt - Date.now()))
       else if (!l.timer) lines.delete(key)
     }
   }
@@ -53,9 +51,10 @@ export function createInbox({ run, cancel, report = () => {} }) {
       const l = line(key)
       if (!l.waiting.length) l.firstAt = Date.now()
       l.waiting.push(item)
-      if (l.busy) return
-      const waited = Date.now() - l.firstAt
-      schedule(key, item.alone ? 0 : Math.max(0, Math.min(TIMING.burstQuietMs, TIMING.burstMaxWaitMs - waited)))
+      const quiet = l.waiting.some(w => w.bundle) ? TIMING.forwardQuietMs : TIMING.burstQuietMs
+      const now = Date.now()
+      l.readyAt = item.alone ? now : Math.min(now + quiet, l.firstAt + TIMING.burstMaxWaitMs)
+      if (!l.busy) schedule(key, Math.max(0, l.readyAt - now))
     },
 
     status(key, sender) {

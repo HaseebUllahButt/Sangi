@@ -59,7 +59,7 @@ export async function until(check, ms = 3000) {
 export function fakeHelmInstall() {
   const root = join(dir, 'helm')
   const put = (path, body) => { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), body) }
-  put('packages/protocol/index.js', `export const M = { AGENT_LIST: 'agent.list', SESSION_START: 'session.start', SESSION_EVENTS: 'session.events', SESSION_INTERRUPT: 'session.interrupt', SESSION_ANSWER: 'session.answer', SESSION_KILL: 'session.kill', SESSION_ARCHIVE: 'session.archive' }`)
+  put('packages/protocol/index.js', `export const M = { AGENT_LIST: 'agent.list', SESSION_START: 'session.start', SESSION_EVENTS: 'session.events', SESSION_INTERRUPT: 'session.interrupt', SESSION_ANSWER: 'session.answer', SESSION_EFFORT: 'session.effort', SESSION_KILL: 'session.kill', SESSION_ARCHIVE: 'session.archive' }`)
   put('packages/protocol/network.js', `export const requireNetwork = () => ({ self: 'vm1', machines: { vm1: { id: 'vm1', name: 'VM' } } })`)
   put('packages/protocol/reliable-input.js', `export const reliableInput = (rpc, params, { messageId }) => rpc('session.deliver', { ...params, messageId }, 10000)`)
   put('packages/connect/src/hub-client.js', `export const hubRpc = (net, env, method, params) => globalThis.fakeHelm(method, params)`)
@@ -81,18 +81,19 @@ export function fakeHelmInstall() {
 export function fakeBrain(answer) {
   const log = { events: [], sessions: [], calls: [] }
   let seq = 0
-  let open = null
+  const running = new Map()
   const push = (e) => { log.events.push({ seq: ++seq, ...e }); return seq }
   globalThis.fakeHelm = async (method, p) => {
     log.calls.push({ method, p })
+    const open = running.get(p.id)
     if (method === 'agent.list') return { agents: [{ id: 'codex', engine: 'codex', available: true }] }
     if (method === 'session.start') { const s = { id: `s${log.sessions.length + 1}`, status: 'idle' }; log.sessions.push({ ...s, params: p }); return { session: s } }
     if (method === 'session.events') {
       const events = log.events.filter((e) => e.seq > (p.since || 0) && e.session === p.id)
-      return { events: p.tail ? events.slice(-p.tail) : events, last: seq, session: { id: p.id, status: open ? 'working' : 'idle' }, pending: open?.pending || [], hasMore: false }
+      return { events: p.tail ? events.slice(-p.tail) : events, last: seq, session: { id: p.id, effort: 'high', status: open ? 'working' : 'idle' }, pending: open?.pending || [], hasMore: false }
     }
     if (method === 'session.interrupt') {
-      if (open) { push({ session: p.id, type: 'turn.done', turnId: open.turnId, status: 'interrupted' }); open = null }
+      if (open) { push({ session: p.id, type: 'turn.done', turnId: open.turnId, status: 'interrupted' }); running.delete(p.id) }
       return { ok: true }
     }
     if (method === 'session.answer') { log.answered = p; if (open) open.pending = []; open?.release?.(); return { ok: true } }
@@ -100,21 +101,24 @@ export function fakeBrain(answer) {
     if (method === 'session.deliver') {
       const local = `local-${p.messageId}`
       push({ session: p.id, type: 'turn.start', turnId: local, messageId: p.messageId, text: p.data })
-      const turnId = `t${seq}`
+      const steering = p.delivery === 'steer' && open
+      const turnId = steering ? open.turnId : `t${seq}`
       const plan = await answer(p.data, p)
-      open = { turnId, pending: [] }
+      const current = { turnId, pending: [] }
+      running.set(p.id, current)
       setTimeout(async () => {
-        push({ session: p.id, type: 'turn.start', turnId })
+        if (steering) push({ session: p.id, type: 'turn.accept', turnId: local })
+        else push({ session: p.id, type: 'turn.start', turnId, inputId: local })
         // Like Helm: the question shows only once the agent waits on it.
-        if (plan.pending) await new Promise((r) => { open.release = r; open.pending = plan.pending })
-        if (plan.hang) await new Promise((r) => { open.release = r; plan.hang(r) })
-        if (!open || open.turnId !== turnId) return
+        if (plan.pending) await new Promise((r) => { current.release = r; current.pending = plan.pending })
+        if (plan.hang) await new Promise((r) => { current.release = r; plan.hang(r) })
+        if (running.get(p.id) !== current) return
         plan.items.forEach(([kind, text], i) => {
           push({ session: p.id, type: 'item.start', turnId, id: `${turnId}-${i}`, kind })
           if (text) push({ session: p.id, type: 'item.delta', turnId, id: `${turnId}-${i}`, text })
         })
         push({ session: p.id, type: 'turn.done', turnId, status: plan.status || 'ok', error: plan.error })
-        open = null
+        running.delete(p.id)
       }, 30)
       return { ok: true }
     }
