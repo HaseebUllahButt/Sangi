@@ -5,7 +5,7 @@ import { state, save, newId } from './state.js'
 import * as outgoing from './outgoing.js'
 import * as jobs from './jobs.js'
 import * as helm from './helm.js'
-import { prompt, plan } from './dispatch.js'
+import { prompt, plan, casualReaction } from './dispatch.js'
 import * as brain from './brain.js'
 import * as tools from './tools.js'
 import { createInbox } from './inbox.js'
@@ -174,19 +174,36 @@ async function prepare(items) {
   return { text: [header('WhatsApp from the owner'), ...parts, ...notes].join('\n'), attachments }
 }
 
+// Mark the owner's instruction once, even if it came with many forwards.
+function reactionKey(items) {
+  return (items.findLast(i => !i.msg.forwarded) || items.at(-1))?.msg.key
+}
+
 async function launch(task, items) {
   const chat = tools.ownerChat()
   const quoted = items.at(-1).msg.raw
+  const key = reactionKey(items)
   try {
     link(task, items.map(item => item.msg.id))
     const result = jobs.run(task, () => prepare(items), forwardPending)
-    if (!result) return
+    if (!result) {
+      // A correction joins an existing task. Its original message owns the result.
+      react(key, '👍')
+      return
+    }
+    react(key, '👀')
     const r = await result
-    if (r.state === 'stopped') return
+    if (r.state === 'stopped') {
+      react(key, '')
+      return
+    }
     if (r.text) link(task, await sendText(chat, r.text, quoted))
     if (r.state === 'failed') await sendText(chat, failureText(r.error), quoted)
     else if (!r.text) await sendText(chat, 'I got no answer for that one.', quoted)
+    if (r.state !== 'done' || !r.text) react(key, '⚠️')
+    else react(key, /[?؟]$/.test(r.text.trim()) ? '❓' : '✅')
   } catch (err) {
+    react(key, '⚠️')
     log('task failed:', err.message)
     await sendText(chat, failureText(err), quoted).catch(() => {})
   } finally {
@@ -195,6 +212,15 @@ async function launch(task, items) {
 }
 
 let held = []
+function holdForClarification(items) {
+  const old = reactionKey(held)
+  const next = reactionKey(items)
+  held = items
+  if (old === next) return
+  if (old) react(old, '')
+  if (next) react(next, '❓')
+}
+
 async function dispatch(key, batch, signal) {
   const items = [...held, ...batch]
   const chat = tools.ownerChat()
@@ -239,16 +265,21 @@ async function dispatch(key, batch, signal) {
       route = plan(r.text, items.length, tasks)
     } catch (err) {
       log('invalid route:', err.message)
-      held = items
+      holdForClarification(items)
       await sendText(chat, 'Which messages go together? I still have them.')
       return
     }
     jobs.markSeen(tasks)
-    held = select(route.hold)
+    holdForClarification(select(route.hold))
     const previous = new Map(state.tasks.map(t => [t.id, t]))
     for (const job of route.jobs) {
       const task = job.task == null ? jobs.newTask(job.title) : previous.get(String(job.task))
       launch(task, select(job.ids))
+    }
+    const casual = select(route.say).at(-1)?.msg
+    if (casual?.kind === 'text' && !casual.forwarded) {
+      const emoji = casualReaction(casual.text, route.reaction)
+      if (emoji) react(casual.key, emoji)
     }
     if (route.reply) await sendText(chat, route.reply)
   } catch (err) {
@@ -276,7 +307,7 @@ async function stop(id) {
     return n ? `Stopped #${id}.` : `#${id} is not running.`
   }
   const pending = held.length
-  held = []
+  holdForClarification([])
   const { stopped, dropped } = await inbox.stop(KEY, OWNER, { force: true })
   refreshTyping()
   return n || stopped || dropped || pending ? 'Stopped.' : 'Nothing was running.'

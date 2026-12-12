@@ -57,6 +57,7 @@ await stateStore.load()
 const dm = (n) => `${n}@s.whatsapp.net`
 const textsTo = (jid) => sock.sent.filter((s) => s.jid === jid && s.text).map((s) => s.text)
 const send = (m) => chat.onMessages({ type: 'notify', messages: [m] })
+const reactions = id => sock.sent.filter(s => s.react?.key.id === id).map(s => s.react.text)
 const routed = () => helm.calls.filter(c => c.method === 'session.deliver' && isRoute(c.p.data)).map(c => c.p.data)
 const delivered = () => helm.calls.filter((c) => c.method === 'session.deliver' && !isRoute(c.p.data))
 
@@ -316,18 +317,20 @@ test('startup and !new leave only the current WhatsApp dispatcher visible', asyn
 
 test('a failed turn says so plainly', async () => {
   plan = async () => ({ items: [], status: 'error', error: 'usage limit reached' })
-  await send(textMsg({ from: OWNER, text: 'anything' }))
+  await send(textMsg({ from: OWNER, id: 'failed-job', text: 'anything' }))
   await until(() => textsTo(dm(OWNER)).some((t) => /out of quota/.test(t)))
+  assert.deepEqual(reactions('failed-job'), ['👀', '⚠️'])
 })
 
 test('a YouTube link comes back as original audio, without the brain', async () => {
   const before = delivered().length
-  await send(textMsg({ from: OWNER, text: 'https://youtu.be/dQw4w9WgXcQ?si=abc mp3' }))
+  await send(textMsg({ from: OWNER, id: 'song-request', text: 'https://youtu.be/dQw4w9WgXcQ?si=abc mp3' }))
   await until(() => sock.sent.some((s) => s.jid === dm(OWNER) && s.document))
   const doc = sock.sent.find((s) => s.jid === dm(OWNER) && s.document)
   assert.equal(doc.fileName, 'Test Song.opus')
   assert.equal(doc.mimetype, 'audio/ogg; codecs=opus')
-  await until(() => sock.sent.some((s) => s.react?.text === '✅'))
+  await until(() => reactions('song-request').includes('✅'))
+  assert.deepEqual(reactions('song-request'), ['⏳', '✅'])
   assert.equal(delivered().length, before, 'the brain did not get the link')
 })
 
@@ -356,7 +359,7 @@ test('changed rules reach the worker once without appearing in the dispatcher ch
 })
 
 test('separate orders start together, corrections steer one job, and a third finishes first', async () => {
-  const fromOwner = text => send(textMsg({ from: OWNER, text }))
+  const fromOwner = text => send(textMsg({ from: OWNER, text, id: 'order-' + text }))
   const releases = {}
   route = ({ messages, tasks }) => {
     const name = messages[0].text
@@ -370,6 +373,8 @@ test('separate orders start together, corrections steer one job, and a third fin
   await fromOwner('poster')
   await fromOwner('slides')
   await until(() => releases.poster && releases.slides)
+  assert.deepEqual(reactions('order-poster'), ['👀'])
+  assert.deepEqual(reactions('order-slides'), ['👀'])
   const [slides, poster] = stateStore.state.tasks
   assert.notEqual(slides.sessionId, poster.sessionId)
   await fromOwner('weather')
@@ -388,6 +393,11 @@ test('separate orders start together, corrections steer one job, and a third fin
   assert.equal(sock.presence.at(-1).state, 'paused')
   assert.ok(!textsTo(dm(OWNER)).includes('finished slides'))
   assert.ok(!textsTo(dm(OWNER)).includes('finished poster'))
+  assert.deepEqual(reactions('order-weather'), ['👀', '✅'])
+  assert.deepEqual(reactions('order-poster'), ['👀', '✅'])
+  assert.deepEqual(reactions('order-use blue'), ['👍'])
+  await until(() => reactions('order-slides').length === 2)
+  assert.deepEqual(reactions('order-slides'), ['👀', ''])
 })
 
 test('clarification keeps a large forwarded bundle, including a picture, away from unrelated work', async () => {
@@ -404,7 +414,8 @@ test('clarification keeps a large forwarded bundle, including a picture, away fr
   for (let n = 1; n <= 10; n++) {
     const text = 'forward ' + n
     const files = n === 2 ? [{ path, mime: 'image/png' }] : []
-    chat.inbox.push('dispatch', { sender: OWNER, msg: { kind: files.length ? 'image' : 'text', forwarded: true, text }, body: Promise.resolve({ text, files }) })
+    const key = { remoteJid: dm(OWNER), id: 'bundle-' + n }
+    chat.inbox.push('dispatch', { sender: OWNER, msg: { key, kind: files.length ? 'image' : 'text', forwarded: true, text }, body: Promise.resolve({ text, files }) })
   }
   await send(textMsg({ from: OWNER, text: 'train times?' }))
   await until(() => delivered().length > before)
@@ -412,12 +423,16 @@ test('clarification keeps a large forwarded bundle, including a picture, away fr
   assert.equal(delivered().at(-1).p.attachments.length, 0)
   assert.doesNotMatch(delivered().at(-1).p.data, /forward 1/)
   assert.ok(textsTo(dm(OWNER)).includes('What do you need from these?'))
-  await send(textMsg({ from: OWNER, text: 'prep sheet please' }))
+  assert.deepEqual(reactions('bundle-10'), ['❓'])
+  await send(textMsg({ from: OWNER, id: 'quiz-request', text: 'prep sheet please' }))
   await until(() => textsTo(dm(OWNER)).filter(t => t === 'sent to worker').length === 2)
   const quiz = delivered().at(-1).p
   assert.equal(quiz.attachments[0].data, Buffer.from('image content').toString('base64'))
   assert.match(quiz.data, /forward 1.*quiz.png.*forward 10.*prep sheet please/s)
   assert.doesNotMatch(quiz.data, /train times/)
+  for (let n = 1; n < 10; n++) assert.deepEqual(reactions('bundle-' + n), [])
+  assert.deepEqual(reactions('bundle-10'), ['❓', ''])
+  assert.deepEqual(reactions('quiz-request'), ['👀', '✅'])
 })
 
 test('two concurrent permissions require a number and closing one leaves the other open', async () => {
@@ -482,7 +497,53 @@ test('typing reaches the incoming WhatsApp chat immediately, on follow-up and th
   release()
   await until(() => textsTo(dm(OWNER)).includes('typing test done'))
   assert.deepEqual(sock.presence.at(-1), { state: 'paused', jid })
+  const target = sock.read.at(-1)
+  assert.deepEqual(reactions(target.id), ['👀', '✅'])
+  assert.ok(sock.sent.filter(m => m.react?.key.id === target.id).every(m => m.jid === jid))
   const end = sock.presence.length
   await wait(100)
   assert.equal(sock.presence.length, end)
+})
+
+test('casual reactions use the right message and ignore forwards and invalid emoji', async () => {
+  const before = delivered().length
+  route = () => ({ say: [1, 2, 3], reaction: '🔥', reply: 'Good news.' })
+  await send(textMsg({ from: OWNER, id: 'first-line', text: 'hey' }))
+  await send(textMsg({ from: OWNER, id: 'second-line', text: 'the grades came in' }))
+  await send(textMsg({ from: OWNER, id: 'good-news', text: 'i passed' }))
+  await until(() => textsTo(dm(OWNER)).includes('Good news.'))
+  assert.deepEqual(reactions('first-line'), [])
+  assert.deepEqual(reactions('second-line'), [])
+  assert.deepEqual(reactions('good-news'), ['🔥'])
+  route = () => ({ say: [1, 2], reaction: '👍', reply: 'Forward received.' })
+  await send(textMsg({ from: OWNER, id: 'other', text: 'look at this' }))
+  await send(textMsg({ from: OWNER, id: 'forwarded-thanks', text: 'thanks', quoted: { isForwarded: true } }))
+  await until(() => textsTo(dm(OWNER)).includes('Forward received.'))
+  assert.deepEqual(reactions('forwarded-thanks'), [])
+  route = () => ({ say: [1], reaction: 'bogus', reply: 'Still here.' })
+  await send(textMsg({ from: OWNER, id: 'invalid', text: 'you there?' }))
+  await until(() => textsTo(dm(OWNER)).includes('Still here.'))
+  assert.deepEqual(reactions('invalid'), [])
+  route = () => ({ say: [1], reply: 'Any time.' })
+  await send(textMsg({ from: OWNER, id: 'thanks', text: 'Thanks bro!' }))
+  await until(() => textsTo(dm(OWNER)).includes('Any time.'))
+  assert.deepEqual(reactions('thanks'), ['❤️'])
+  assert.equal(delivered().length, before)
+})
+
+test('a slow or rejected reaction never blocks the reply or overwrites the final reaction', async t => {
+  const original = sock.sendMessage
+  t.after(() => { sock.sendMessage = original })
+  let reject
+  sock.sendMessage = async function (jid, content) {
+    if (content.react?.text === '👀') return new Promise((resolve, fail) => { reject = fail })
+    return original.call(this, jid, content)
+  }
+  route = () => ({ jobs: [{ ids: [1], title: 'Short answer' }] })
+  plan = async () => ({ items: [['text', 'Delivered despite slow reaction']] })
+  await send(textMsg({ from: OWNER, id: 'slow-reaction', text: 'check the result' }))
+  await until(() => textsTo(dm(OWNER)).includes('Delivered despite slow reaction'))
+  assert.deepEqual(reactions('slow-reaction'), [])
+  reject(Error('offline'))
+  await until(() => reactions('slow-reaction').includes('✅'))
 })

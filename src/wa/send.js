@@ -60,6 +60,14 @@ export async function markRead(key) {
   await socket()?.readMessages([key]).catch(() => {})
 }
 
-export async function react(key, emoji) {
-  await sendMsg(key.remoteJid, { react: { text: emoji, key } }).catch(() => {})
+// Keep changes on a single message in order. Slow reactions must never
+// delay dispatch, a normal reply or a reaction on another message.
+const reactions = new WeakMap()
+export function react(key, emoji) {
+  if (!key?.remoteJid || !key.id) return Promise.resolve()
+  const previous = reactions.get(key) || Promise.resolve()
+  const sent = previous.then(() => sendMsg(key.remoteJid, { react: { text: emoji, key } }))
+    .then(() => {}, () => {})
+  reactions.set(key, sent)
+  return sent
 }

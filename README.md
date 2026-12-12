@@ -8,6 +8,8 @@ For example, send a picture, a course notice and "make me a quiz sheet". Then as
 
 The dispatcher and agents use the same Helm account. The defaults are Terra 6.1 and high reasoning. Guests have separate chats without access to the owner's agents.
 
+Sangi reacts once per group of related messages. 👀 means work started, ✅ means Sangi replied, ❓ means it needs an answer and ⚠️ means the task failed. Check the reply for the actual result. A 👍 on a correction means it joined the current task. Sangi can also react to casual messages.
+
 ## What you can do
 
 | You send | What happens |

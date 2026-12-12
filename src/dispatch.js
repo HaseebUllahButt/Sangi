@@ -28,7 +28,7 @@ export function prompt(messages, tasks) {
 }
 
 export function plan(text, count, tasks) {
-  const { jobs = [], hold = [], say = [], reply = '' } = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''))
+  const { jobs = [], hold = [], say = [], reply = '', reaction } = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''))
   if (![jobs, hold, say].every(Array.isArray) || typeof reply !== 'string') throw Error('invalid route')
   const used = new Set()
   for (const job of jobs) {
@@ -42,5 +42,17 @@ export function plan(text, count, tasks) {
   const ids = [...jobs.flatMap(j => j.ids), ...hold, ...say].sort((a, b) => a - b)
   if (ids.length !== count || ids.some((id, i) => id !== i + 1)) throw Error('missing or repeated message')
   if ((say.length || !jobs.length) && !reply.trim()) throw Error('missing reply')
-  return { jobs, hold, reply: reply.trim() }
+  return { jobs, hold, say, reply: reply.trim(), reaction }
+}
+
+// A reaction is optional. A bad choice must never invalidate a reply.
+// Keep simple acknowledgments working in chats started before this feature.
+const casual = new Set(['👍', '❤️', '😂', '🔥', '👏', '🤝', '🫡', '😅'])
+export function casualReaction(text, choice) {
+  if (casual.has(choice)) return choice
+  const message = text.trim().toLowerCase().replace(/[.!]+$/, '')
+  if (/^(thanks|thank you|ty|shukriya)( (bro|man|yaar|sangi))?$/.test(message)) return '❤️'
+  if (/^(lol+|lmao+|(?:ha){2,}|😂+)$/.test(message)) return '😂'
+  if (/^(nice|great|perfect|sounds good|got it|👍)$/.test(message)) return '👍'
+  return null
 }
