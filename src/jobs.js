@@ -4,12 +4,20 @@ import { scoped } from './log.js'
 
 const log = scoped('jobs')
 const running = new Map()
-const latest = new Map()
+const unseenReplies = new Map()
 
 export function recent() {
   return state.tasks.map(({ id, title }) => ({
-    id, title, active: running.has(id), lastReply: latest.get(id),
+    id, title, active: running.has(id), lastReply: unseenReplies.get(id),
   }))
+}
+
+// Keep a result until the dispatcher has seen it. A worker may finish
+// another request while we wait for the routing decision.
+export function markSeen(tasks) {
+  for (const { id, lastReply } of tasks) {
+    if (lastReply && unseenReplies.get(id) === lastReply) unseenReplies.delete(id)
+  }
 }
 
 export function active() {
@@ -33,7 +41,7 @@ export function newTask(title) {
 function remember(task) {
   state.tasks = [task, ...state.tasks.filter(t => t !== task)]
     .filter((t, i) => i < 16 || running.has(t.id))
-  for (const id of latest.keys()) if (!state.tasks.some(t => t.id === id)) latest.delete(id)
+  for (const id of unseenReplies.keys()) if (!state.tasks.some(t => t.id === id)) unseenReplies.delete(id)
   save().catch(err => log('cannot save task list:', err.message))
 }
 
@@ -75,7 +83,7 @@ export function run(task, prepare, onPending, { scheduled = false } = {}) {
         const r = await chat.result()
         if (sent !== job.sent) continue
         if (controller.signal.aborted) return { state: 'stopped' }
-        if (r.text && !scheduled) latest.set(task.id, r.text.slice(-400))
+        if (r.text && !scheduled) unseenReplies.set(task.id, r.text.slice(-400))
         return r
       }
     } catch (err) {

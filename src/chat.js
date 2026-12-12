@@ -206,6 +206,11 @@ async function dispatch(key, batch, signal) {
         previews.push({ filename, name: filename, mime: 'image/jpeg', data: Buffer.from(bytes).toString('base64') })
       }
       await router.send(prompt(messages, tasks), previews)
+      const result = await router.result()
+      if (result.state !== 'done' || result.text?.trim()) return result
+      // No job has started. Recover one empty response in the same chat
+      // without repeating the owner's messages, images or instructions.
+      await router.send('[Sangi dispatcher]\nReturn the missing decision for the previous numbered messages.')
       return router.result()
     }
     const cancelled = new Promise((_, reject) => {
@@ -225,6 +230,7 @@ async function dispatch(key, batch, signal) {
       await sendText(chat, 'Which messages go together? I still have them.')
       return
     }
+    jobs.markSeen(tasks)
     held = select(route.hold)
     const previous = new Map(state.tasks.map(t => [t.id, t]))
     for (const job of route.jobs) {

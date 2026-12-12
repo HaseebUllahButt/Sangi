@@ -33,8 +33,9 @@ let route = ({ messages, tasks }) => ({
 })
 const helm = fakeBrain((text, p) => {
   if (!isRoute(text)) return plan(text, p)
-  const input = JSON.parse(text.split('\n').find(line => line.startsWith('{"tasks":')))
-  return { items: [['text', JSON.stringify(route(input))]] }
+  const messages = Array.from(text.matchAll(/^(\d+)\. (.*)$/gm), ([, id, text]) => ({ id: Number(id), text }))
+  const tasks = Array.from(text.matchAll(/^#(\d+) (.+)$/gm), ([, id, title]) => ({ id, title: title.replace(/ \(running\)$/, '') }))
+  return { items: [['text', JSON.stringify(route({ messages, tasks }))]] }
 })
 const { HELM } = await import('../src/config.js')
 HELM.pollMs = 15
@@ -56,6 +57,7 @@ await stateStore.load()
 const dm = (n) => `${n}@s.whatsapp.net`
 const textsTo = (jid) => sock.sent.filter((s) => s.jid === jid && s.text).map((s) => s.text)
 const send = (m) => chat.onMessages({ type: 'notify', messages: [m] })
+const routed = () => helm.calls.filter(c => c.method === 'session.deliver' && isRoute(c.p.data)).map(c => c.p.data)
 const delivered = () => helm.calls.filter((c) => c.method === 'session.deliver' && !isRoute(c.p.data))
 
 test('the owner gets the answer from the Helm chat, without the narration', async () => {
@@ -63,6 +65,7 @@ test('the owner gets the answer from the Helm chat, without the narration', asyn
   await send(textMsg({ from: OWNER, text: 'weather lahore?' }))
   await until(() => textsTo(dm(OWNER)).length === 1)
   assert.deepEqual(textsTo(dm(OWNER)), ['Lahore is 24C.'])
+  assert.equal(routed()[0], '[Sangi dispatcher]\n1. weather lahore?')
   const start = helm.sessions[1]
   for (const { params } of helm.sessions) {
     assert.equal(params.model, 'gpt-6.1-terra')
@@ -77,6 +80,7 @@ test('the same Helm chat is reused for the next message', async () => {
   plan = async () => ({ items: [['text', 'yes']] })
   await send(textMsg({ from: OWNER, text: 'and tomorrow?' }))
   await until(() => textsTo(dm(OWNER)).length === 2)
+  assert.equal(routed()[1], '[Sangi dispatcher]\n1. and tomorrow?\n\nRecent tasks\n#1 Weather\n   Last reply: Lahore is 24C.')
   assert.equal(helm.sessions.length, 2)
   assert.equal(delivered().at(-1).p.id, 's2')
   assert.doesNotMatch(delivered().at(-1).p.data, /memory notes/)
@@ -89,6 +93,8 @@ test('quick messages in a row go as one', async () => {
   await send(textMsg({ from: OWNER, text: 'get assignments' }))
   await send(textMsg({ from: OWNER, text: 'only overdue' }))
   await until(() => textsTo(dm(OWNER)).includes('one answer'))
+  assert.match(routed().at(-1), /^\[Sangi dispatcher\]\n1\. get assignments\n2\. only overdue\n/)
+  assert.doesNotMatch(routed().at(-1), /Lahore is 24C/)
   assert.equal(delivered().length, before + 1)
   assert.match(delivered().at(-1).p.data, /get assignments\nonly overdue/)
 })
@@ -332,7 +338,7 @@ test('a video blocked in this country comes through the other proxy', async () =
   await until(() => sock.sent.filter((s) => s.document).length > before)
 })
 
-test('changed rules reach a chat that is already running', async () => {
+test('changed rules reach the worker once without appearing in the dispatcher chat', async () => {
   await mkdir(process.env.ASSISTANT_DIR, { recursive: true })
   await writeFile(join(process.env.ASSISTANT_DIR, 'AGENTS.md'), '# rules v2')
   plan = async () => ({ items: [['text', 'noted']] })
@@ -342,6 +348,7 @@ test('changed rules reach a chat that is already running', async () => {
   await send(textMsg({ from: OWNER, text: 'two' }))
   await until(() => textsTo(dm(OWNER)).filter((t) => t === 'noted').length === 2)
   assert.doesNotMatch(delivered().at(-1).p.data, /rules/, 'only once')
+  for (const text of routed()) assert.doesNotMatch(text, /rules v2|AGENTS\.md|Route only|Your memory notes/)
 })
 
 test('separate orders start together, corrections steer one job, and a third finishes first', async () => {
@@ -384,7 +391,7 @@ test('clarification keeps a large forwarded bundle, including a picture, away fr
   let input
   route = data => {
     input = data.messages
-    if (input[0].held) return { jobs: [{ ids: input.map(m => m.id), title: 'Quiz' }] }
+    if (input[0].text.startsWith('[held,')) return { jobs: [{ ids: input.map(m => m.id), title: 'Quiz' }] }
     return { jobs: [{ ids: [11], title: 'Train' }], hold: input.slice(0, 10).map(m => m.id), reply: 'What do you need from these?' }
   }
   plan = async () => ({ items: [['text', 'sent to worker']] })
@@ -395,8 +402,7 @@ test('clarification keeps a large forwarded bundle, including a picture, away fr
   }
   await send(textMsg({ from: OWNER, text: 'train times?' }))
   await until(() => delivered().length > before)
-  assert.equal(input[1].kind, 'image')
-  assert.ok(input[1].forwarded)
+  assert.equal(input[1].text, '[forwarded, image] forward 2')
   assert.equal(delivered().at(-1).p.attachments.length, 0)
   assert.doesNotMatch(delivered().at(-1).p.data, /forward 1/)
   assert.ok(textsTo(dm(OWNER)).includes('What do you need from these?'))
@@ -428,4 +434,19 @@ test('two concurrent permissions require a number and closing one leaves the oth
   assert.equal(helm.answered.requestId, 'green')
   assert.equal(helm.answered.decision.option, 'deny')
   await until(() => textsTo(dm(OWNER)).includes('closed green'))
+})
+
+test('a blank decision gets one retry without repeating the order or starting it twice', async () => {
+  const before = delivered().length
+  const requests = []
+  route = ({ messages }) => {
+    requests.push(messages)
+    return requests.length === 1 ? undefined : { jobs: [{ ids: [1], title: 'Study guide' }] }
+  }
+  plan = async () => ({ items: [['text', 'guide complete']] })
+  await send(textMsg({ from: OWNER, text: 'prepare a study guide' }))
+  await until(() => textsTo(dm(OWNER)).includes('guide complete'))
+  assert.deepEqual(requests.map(m => m.length), [1, 0])
+  assert.equal(delivered().length, before + 1)
+  assert.doesNotMatch(routed().at(-1), /prepare a study guide|AGENTS\.md/)
 })

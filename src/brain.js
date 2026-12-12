@@ -83,13 +83,18 @@ async function open(thread, signal) {
 
 async function withMemory(thread, text) {
   const read = async file => (await readFile(join(DIRS.assistant, file), 'utf8').catch(() => '')).trim()
+  // The dispatcher already has its standing instructions. Never echo
+  // the entire file into the visible conversation after a rules update.
+  if (thread.dispatcher && thread.primed) return text
   const rules = await read('AGENTS.md')
   const hash = createHash('sha1').update(rules).digest('hex')
   if (!thread.primed) {
     thread.primed = true
     thread.rules = hash
     await save()
-    return `${text}\n\n[Your memory notes (MEMORY.md), for this whole chat]\n${await read('MEMORY.md') || '(empty)'}`
+    const notes = await read('MEMORY.md')
+    if (!notes && thread.dispatcher) return text
+    return `${text}\n\n[Your memory notes (MEMORY.md), for this whole chat]\n${notes || '(empty)'}`
   }
   if (thread.rules === hash || !rules) return text
   thread.rules = hash
