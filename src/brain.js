@@ -24,6 +24,19 @@ export function visible() {
   return state.settings.showChat ?? !HELM.hide
 }
 
+// An upgrade or reset can leave an earlier WhatsApp chat in the sidebar.
+// Archiving keeps its history and lets it receive follow-ups as a worker.
+export async function syncSidebar() {
+  const keep = visible() ? state.brain?.sessionId : null
+  const { sessions } = await helm.rpc((await helm.methods()).SESSION_LIST, { archived: true })
+  const chats = sessions.filter(s => s.cwd === DIRS.assistant &&
+    (s.title === HELM.title || s.title?.startsWith('Sangi · ') || s.id === keep))
+  await Promise.all(chats.map(s => {
+    const hide = s.id !== keep
+    if (Boolean(s.archived) !== hide) return helm.archive(s.id, hide)
+  }))
+}
+
 export async function setVisible(show) {
   state.settings.showChat = Boolean(show)
   await save()
@@ -33,6 +46,8 @@ export async function setVisible(show) {
 }
 
 export async function fresh() {
+  const id = state.brain?.sessionId
+  if (id) await helm.archive(id).catch(err => log('could not hide previous chat:', err.message))
   state.brain = null
   state.tasks = []
   await save()
@@ -56,10 +71,13 @@ async function open(thread, signal) {
   signal.throwIfAborted()
   const title = thread.dispatcher ? HELM.title : `Sangi · ${thread.title}`
   const { id } = await helm.startChat({ cwd: DIRS.assistant, ...HELM, title })
-  if (!thread.dispatcher || !visible()) await helm.archive(id).catch(err => log('could not hide chat:', err.message))
+  if (!thread.dispatcher || !visible() || signal.aborted) {
+    await helm.archive(id).catch(err => log('could not hide chat:', err.message))
+  }
   signal.throwIfAborted()
   Object.assign(thread, { sessionId: id, account: HELM.account, startedAt: Date.now(), primed: false })
   await save()
+  if (thread.dispatcher) await syncSidebar().catch(err => log('could not update sidebar:', err.message))
   return { id, last: (await helm.session(id)).last }
 }
 

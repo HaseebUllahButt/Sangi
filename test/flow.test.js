@@ -282,7 +282,17 @@ test('a quiet routine sends nothing', async () => {
   assert.ok(!after.some((t) => /NOTHING|site is down|Scheduled item/.test(t)), JSON.stringify(after))
 })
 
-test('!new starts a fresh Helm chat', async () => {
+test('startup and !new leave only the current WhatsApp dispatcher visible', async () => {
+  const { syncSidebar } = await import('../src/brain.js')
+  await send(textMsg({ from: OWNER, text: '!show' }))
+  const current = stateStore.state.brain.sessionId
+  const old = { id: 'old', params: helm.sessions[0].params, archived: false }
+  const unrelated = { id: 'other', params: { ...old.params, cwd: '/elsewhere' }, archived: false }
+  helm.sessions.push(old, unrelated)
+  const visible = () => helm.sessions.filter(s => !s.archived && s !== unrelated).map(s => s.id)
+  await syncSidebar()
+  assert.equal(unrelated.archived, false)
+  assert.deepEqual(visible(), [current])
   const count = helm.sessions.length
   await send(textMsg({ from: OWNER, text: '!new' }))
   await until(() => textsTo(dm(OWNER)).some((t) => t.startsWith('Fresh start')))
@@ -290,6 +300,8 @@ test('!new starts a fresh Helm chat', async () => {
   await send(textMsg({ from: OWNER, text: 'hi' }))
   await until(() => textsTo(dm(OWNER)).includes('hi again'))
   assert.equal(helm.sessions.length, count + 2)
+  assert.notEqual(stateStore.state.brain.sessionId, current)
+  assert.deepEqual(visible(), [stateStore.state.brain.sessionId])
 })
 
 test('a failed turn says so plainly', async () => {

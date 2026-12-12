@@ -5,6 +5,7 @@ import * as wa from './wa/connection.js'
 import { startRetryLoop } from './wa/outbox.js'
 import * as bridge from './bridge.js'
 import * as helm from './helm.js'
+import { syncSidebar } from './brain.js'
 import * as tools from './tools.js'
 import * as routines from './routines.js'
 import { onMessages, runRoutine } from './chat.js'
@@ -27,6 +28,7 @@ async function main() {
   await stateStore.load()
   await contacts.load()
   await checkHelm()
+  await syncSidebar().catch(err => log('could not update sidebar:', err.message))
 
   const runNow = (r) => routines.runOne(r, runRoutine)
   await bridge.start((name, args) => tools.run(name, args, { runNow }))
