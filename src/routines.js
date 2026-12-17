@@ -28,7 +28,7 @@ export function create({ owner, chat, to, kind, text, title, at, repeat }) {
 }
 
 export function describe(r) {
-  const when = r.active ? `next ${localText(r.next)}` : r.done ? 'done' : `paused${r.pausedReason ? ` (${r.pausedReason})` : ''}`
+  const when = r.active ? `next ${localText(r.retryAt || r.next)}` : r.done ? 'done' : `paused${r.pausedReason ? ` (${r.pausedReason})` : ''}`
   const repeat = r.repeat ? `, repeats ${r.repeat}` : ''
   const target = r.to !== r.chat ? `, to ${r.toLabel || r.to}` : ''
   const last = r.lastResult ? `, last: ${r.lastResult}` : ''
@@ -87,7 +87,17 @@ async function tick(execute) {
       // Missed by more than six hours while the bot was off: skip a repeating
       // one to its next time, but still deliver a missed one-time reminder.
       const late = now - r.next > 6 * 3_600_000
-      if (!(late && r.repeat)) await runOne(r, execute)
+      if (r.retryAt > now) continue
+      if (!(late && r.repeat)) {
+        const result = await runOne(r, execute)
+        // Retry only personal reminders. Replaying tasks can repeat side effects.
+        if (r.kind === 'reminder' && r.to === r.chat && String(result).startsWith('failed:')) {
+          r.retryAt = Date.now() + 60_000
+          changed = true
+          continue
+        }
+      }
+      delete r.retryAt
       advance(r, Date.now())
       changed = true
     }

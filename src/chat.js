@@ -227,7 +227,7 @@ async function dispatch(key, batch, signal) {
   const select = ids => items.filter((_, i) => ids.includes(i + 1))
   const thread = brain.dispatcher()
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(new Error('dispatch timeout')), 30_000)
+  // Use the normal conversation deadline. A cold start can take over a minute.
   const routing = AbortSignal.any([signal, controller.signal])
   const router = brain.conversation(thread, routing, () => { throw Error('dispatcher requested a tool') })
   try {
@@ -258,7 +258,6 @@ async function dispatch(key, batch, signal) {
     const r = await Promise.race([decide(), cancelled])
     routing.throwIfAborted()
     if (r.state !== 'done') throw Error(r.error || r.state)
-    clearTimeout(timer)
     router.close()
     let route
     try {
@@ -288,7 +287,6 @@ async function dispatch(key, batch, signal) {
     log('dispatch failed:', err.message)
     await sendText(chat, failureText(err)).catch(() => {})
   } finally {
-    clearTimeout(timer)
     router.close()
     setImmediate(refreshTyping)
   }

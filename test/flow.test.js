@@ -281,6 +281,26 @@ test('reminders and scheduled tasks reach the owner', async () => {
   assert.match(await tools.run('routines', {}), /Nothing scheduled|#/)
 })
 
+test('a personal reminder survives a disconnect and goes out once on retry', async () => {
+  const r = routines.create({ owner: OWNER, chat: dm(OWNER), kind: 'reminder', text: 'retry me', at: Date.now() })
+  setSocket(null)
+  try {
+    await routines._test.tick(chat.runRoutine)
+  } finally {
+    setSocket(sock)
+  }
+  assert.equal(r.active, true)
+  assert.ok(r.retryAt > Date.now())
+  await routines._test.tick(chat.runRoutine)
+  assert.equal(r.runs, 1)
+  r.retryAt = Date.now()
+  await routines._test.tick(chat.runRoutine)
+  await routines._test.tick(chat.runRoutine)
+  assert.equal(r.done, true)
+  assert.equal(r.lastResult, 'sent')
+  assert.equal(textsTo(dm(OWNER)).filter(t => t === 'Reminder: retry me').length, 1)
+})
+
 test('a quiet routine sends nothing', async () => {
   plan = async () => ({ items: [['text', 'NOTHING']] })
   const before = textsTo(dm(OWNER)).length
