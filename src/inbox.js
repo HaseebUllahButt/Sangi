@@ -76,7 +76,6 @@ export function createInbox({ run, cancel, report = () => {} }) {
       if (!l) return { stopped: false, dropped: 0 }
       const drop = l.waiting.filter((w) => force || w.sender === sender)
       l.waiting = l.waiting.filter((w) => !drop.includes(w))
-      for (const w of drop) w.onDrop?.()
       const dropped = drop.length
       let stopped = false
       if (l.busy && (force || l.busy.sender === sender)) {
@@ -84,6 +83,7 @@ export function createInbox({ run, cancel, report = () => {} }) {
         stopped = true
         await cancel(key).catch(() => {})
       }
+      await Promise.all(drop.map((w) => w.onDrop?.()))
       return { stopped, dropped }
     },
 

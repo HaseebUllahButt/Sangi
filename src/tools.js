@@ -1,4 +1,5 @@
-import { realpath, stat } from 'node:fs/promises'
+import { realpath, stat, readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { OWNER, LIMITS } from './config.js'
 import { state, save } from './state.js'
@@ -6,10 +7,10 @@ import * as routines from './routines.js'
 import * as outgoing from './outgoing.js'
 import * as contacts from './wa/contacts.js'
 import { queueMedia } from './wa/outbox.js'
-import { sendText } from './wa/send.js'
+import { chunk, sendText } from './wa/send.js'
 import { toMp3 } from './youtube.js'
 import { parseWhen, validRepeat, localText } from './time.js'
-import { setGuestAccess, guestNumbers } from './guest-access.js'
+import { guestNumbers } from './guest-access.js'
 
 // What the brain can ask the bot to do, through the `sangi` command
 // (scripts/sangi.js -> bridge.js -> here). Each returns one plain line or a
@@ -37,22 +38,13 @@ function routineById(id) {
 const handlers = {
   async access({ action, number }) {
     if (action === 'list') return `Guest chat numbers: ${(await guestNumbers()).join(', ') || 'none'}.`
-    if (!['add', 'remove'].includes(action)) throw new Error('Use access add|remove|list and a full international number.')
-    await setGuestAccess(number, action === 'add')
-    return `Guest access ${action === 'add' ? 'added' : 'removed'} for +${String(number).replace(/\D/g, '')}. The change is active now.`
+    return 'Only the owner can change guest access: send !access add|remove <number> on WhatsApp.'
   },
-  // Owner-directed local control, never exposed to guest chats.
-  async 'direct-sends'({ enabled }) {
-    state.settings.approveSends = !Boolean(enabled)
-    await save()
-    return enabled ? 'Direct sends are enabled.' : 'Send approvals are enabled.'
+  async 'direct-sends'() {
+    return 'Only the owner can change approvals: send !approval on|off on WhatsApp.'
   },
-  async 'confirm-file'({ id }) {
-    const item = outgoing.pendingIn(ownerChat()).find((entry) => entry.id === String(id))
-    if (!item || item.kind !== 'file') throw new Error('No pending file send with that number.')
-    const result = await outgoing.deliverFile(item.payload.to, item.payload.path)
-    if (result.ok || result.queued) await outgoing.settle(item)
-    return result.ok ? `Sent the file to ${item.payload.label}.` : result.queued ? `Queued for ${item.payload.label}; it will retry.` : `Not sent: ${result.reason}.`
+  async 'confirm-file'() {
+    return 'Only the owner can approve a file: reply yes #<id> on WhatsApp.'
   },
   // sangi notify <text>
   async notify({ text }) {
@@ -82,12 +74,13 @@ const handlers = {
     if (info.size > LIMITS.maxFile) throw new Error('That file is too large to send.')
     if (outgoing.room(target.jid) === 0) return `Not sent: the hourly limit for ${target.label} is reached.`
     if (state.settings.approveSends) {
-      const item = await outgoing.ask(ownerChat(), 'file', { to: target.jid, label: target.label, path: file }, `Send ${basename(file)} to ${target.label}.`)
+      const hash = createHash('sha256').update(await readFile(file)).digest('hex')
+      const item = await outgoing.ask(ownerChat(), 'file', { to: target.jid, label: target.label, path: file, hash }, `Send ${basename(file)} (${info.size} bytes) to ${target.label}.`)
       cards.push(item)
       return `Waiting for the owner's yes (#${item.id}). The bot asks them right after your answer. Do not say it was sent.`
     }
     const result = await outgoing.deliverFile(target.jid, file)
-    return result.ok ? `Sent ${basename(file)} to ${target.label}.` : `Not sent: ${result.reason}.`
+    return result.ok ? `Sent ${basename(file)} to ${target.label}.` : result.queued ? `Queued for ${target.label}; it will retry.` : `Not sent: ${result.reason}.`
   },
 
   // sangi mp3 <youtube link>
@@ -151,10 +144,11 @@ const handlers = {
     const target = await outgoing.resolveTarget(to)
     const list = (texts || []).map((t) => String(t || '').trim()).filter(Boolean)
     if (!list.length) throw new Error('nothing to send')
+    if (list.flatMap((t) => chunk(t)).length > LIMITS.sendBurst) throw new Error('too many messages for one request')
     if (target.jid === ownerChat()) return 'That is the owner. Just answer normally.'
     if (outgoing.room(target.jid) === 0) return `Not sent: the hourly limit for ${target.label} is reached.`
     if (state.settings.approveSends) {
-      const preview = list.map((t) => `> ${t.slice(0, 500)}`).join('\n')
+      const preview = list.map((t) => `> ${t}`).join('\n')
       const item = await outgoing.ask(ownerChat(), 'send', { to: target.jid, label: target.label, texts: list },
         `Send to ${target.label}${list.length > 1 ? ` (${list.length} messages)` : ''}:\n${preview}`)
       cards.push(item)

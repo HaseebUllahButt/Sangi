@@ -19,7 +19,7 @@ export function writeJson(path, data) {
   const next = (writes.get(path) || Promise.resolve()).catch(() => {}).then(async () => {
     await mkdir(dirname(path), { recursive: true })
     const tmp = `${path}.tmp-${process.pid}`
-    await writeFile(tmp, body)
+    await writeFile(tmp, body, { mode: 0o600 })
     await rename(tmp, path)
   })
   writes.set(path, next)

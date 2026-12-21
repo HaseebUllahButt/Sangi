@@ -7,7 +7,7 @@ import * as bridge from './bridge.js'
 import * as helm from './helm.js'
 import * as tools from './tools.js'
 import * as routines from './routines.js'
-import { onMessages, runRoutine } from './chat.js'
+import { onMessages, runRoutine, recoverOwnerInbox } from './chat.js'
 import { log } from './log.js'
 
 async function checkHelm() {
@@ -31,9 +31,17 @@ async function main() {
   const runNow = (r) => routines.runOne(r, runRoutine)
   await bridge.start((name, args) => tools.run(name, args, { runNow }))
 
+  const recoveryIds = Object.keys(stateStore.state.ownerInbox || {})
+  let recovered = false
   await wa.start({
     onMessages,
-    onOpen: () => routines.start(runRoutine),
+    onOpen: async () => {
+      if (!recovered) {
+        recovered = true
+        await recoverOwnerInbox(recoveryIds).catch((err) => log('inbox recovery failed:', err.message))
+      }
+      routines.start(runRoutine)
+    },
   })
   startRetryLoop()
   log(`Sangi is up for +${OWNER}`)

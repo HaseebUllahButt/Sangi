@@ -89,9 +89,12 @@ async function withMemory(text) {
 }
 
 export async function ask(text, { attachments = [], signal, onPending = () => {} } = {}) {
+  if (signal?.aborted) return { state: 'stopped', text: '' }
   const id = await chatId()
+  if (signal?.aborted) return { state: 'stopped', text: '' }
   text = await withMemory(text)
   const { last } = await helm.session(id)
+  if (signal?.aborted) return { state: 'stopped', text: '' }
   const messageId = await helm.send(id, text, attachments)
   const watch = helm.watchTurn(id, messageId, last)
   const told = new Set()
@@ -104,6 +107,7 @@ export async function ask(text, { attachments = [], signal, onPending = () => {}
   }
   signal?.addEventListener('abort', stop, { once: true })
   try {
+    if (signal?.aborted) { stop(); return { state: 'stopped', text: '' } }
     for (;;) {
       const r = await watch.poll()
       for (const p of r.pending || []) {

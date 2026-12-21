@@ -9,7 +9,10 @@ const EMPTY = () => ({
   brain: null,     // { sessionId, account, startedAt }
   routines: [],    // see routines.js
   approvals: [],   // see outgoing.js
-  settings: { approveSends: true },
+  sendReservations: [], // persisted rolling quota; reserve before network I/O
+  received: {},    // bounded WhatsApp message ids for restart deduplication
+  ownerInbox: {},  // queued/running owner turns; no blind replay of in-flight work
+  settings: { approveSends: true, approvalAuthority: 'owner' },
   whatsappVersion: null,
   nextId: 1,
 })
@@ -20,6 +23,14 @@ export async function load() {
   const saved = await readJson(FILES.state, null)
   state = { ...EMPTY(), ...(saved?.version === 2 ? saved : {}) }
   state.settings = { ...EMPTY().settings, ...(state.settings || {}) }
+  // Old versions let the agent toggle direct sends. On the first upgrade,
+  // return to approval-on until the owner explicitly chooses otherwise.
+  if (saved && saved.settings?.approvalAuthority !== 'owner') {
+    state.settings.approveSends = true
+    state.settings.approvalAuthority = 'owner'
+    state.approvals = [] // older previews were not always bound to the full payload
+    await save()
+  }
   return state
 }
 
