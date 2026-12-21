@@ -11,7 +11,6 @@ const USAGE = `usage:
   sangi file <path> [caption]                 send a file to the owner
   sangi send-file <number> <path>             send a file to someone
   sangi mp3 <youtube link>                    send that video's audio as MP3
-  sangi access add|remove <number>            allow or remove guest access
   sangi access list                           list guest numbers
   sangi remind <when> [opts] <text>           send this text at that time
   sangi task <when> [opts] <instruction>      do this at that time, send the result

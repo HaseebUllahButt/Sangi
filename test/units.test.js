@@ -129,3 +129,48 @@ test('a file still uploading is not sent again by the retry loop', async () => {
   assert.deepEqual(sent, ['song.mp3'])
   setSocket(null)
 })
+
+
+test('quota is reserved before the send and survives state reload', async () => {
+  const { setSocket } = await import('../src/wa/context.js')
+  const outgoing = await import('../src/outgoing.js')
+  const stateStore = await import('../src/state.js')
+  const { LIMITS } = await import('../src/config.js')
+  await stateStore.load()
+  const to = '923333333333@s.whatsapp.net'
+  const other = '923555555555@s.whatsapp.net'
+  stateStore.state.sendReservations = Array.from({ length: LIMITS.sendPerHour - 1 }, () => ({ to: 'previous', at: Date.now() }))
+  await stateStore.save()
+  let sent = 0
+  setSocket({ async sendMessage() { sent++; return { key: { id: 'x' } } } })
+  const results = await Promise.all([outgoing.deliver(to, ['one']), outgoing.deliver(other, ['two'])])
+  assert.equal(results.reduce((sum, item) => sum + item.sent, 0), 1)
+  assert.equal(sent, 1)
+  await stateStore.load()
+  assert.equal(outgoing.room(to), 0)
+  assert.equal((await outgoing.deliver(to, ['three'])).sent, 0)
+  setSocket(null)
+})
+
+
+test('media retries reuse the same message id and immutable content', async () => {
+  const { setSocket } = await import('../src/wa/context.js')
+  const { queueMedia } = await import('../src/wa/outbox.js')
+  const { writeFile, mkdir } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  await mkdir(process.env.DATA_DIR, { recursive: true })
+  const file = join(process.env.DATA_DIR, 'retry.txt')
+  await writeFile(file, 'original')
+  const attempts = []
+  setSocket({ async sendMessage(jid, content, options) {
+    attempts.push({ id: options.messageId, value: content.document.toString() })
+    if (attempts.length === 1) { await writeFile(file, 'changed'); throw new Error('mock disconnected') }
+    return { key: { id: options.messageId } }
+  } })
+  assert.deepEqual(await queueMedia('923000000001@s.whatsapp.net', file, 'retry.txt'), { ok: true })
+  assert.equal(attempts.length, 2)
+  assert.ok(attempts[0].id)
+  assert.deepEqual(attempts[0], attempts[1])
+  assert.equal(attempts[0].value, 'original')
+  setSocket(null)
+})
