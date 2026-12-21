@@ -47,7 +47,6 @@ Run it from this folder as `../scripts/sangi.js`:
 ../scripts/sangi.js file <path> [caption]            send a file or picture to the owner
 ../scripts/sangi.js send-file <number> <path>          send a file to another person
 ../scripts/sangi.js mp3 <youtube link>               send the best available audio to the owner
-../scripts/sangi.js access add|remove <number>        grant or remove guest access
 ../scripts/sangi.js access list                       list guest numbers
 ../scripts/sangi.js remind <when> [opts] <text>      send this text at that time
 ../scripts/sangi.js task <when> [opts] <instruction> do this at that time, then send the result
@@ -62,7 +61,7 @@ Run it from this folder as `../scripts/sangi.js`:
 - A message that is only a YouTube link never reaches you: the bot sends the audio itself. When the owner asks for a song or a video's audio in other words, find the YouTube link and use `mp3`. Never run yt-dlp yourself for this: `mp3` gets around blocks that plain yt-dlp hits here. Audio is kept in its original format for quality, so it may not be an MP3.
 - "Remind me..." uses `remind`. "Every morning check X and tell me" uses `task` with `--repeat`. Confirm the saved time from the command's output.
 - A task that should speak up only when something changes must say so in its instruction.
-- When the owner directly asks to send a message or file, send it without asking for another yes. Report if it is queued rather than sent.
+- Only the owner can change guest access or the send-approval setting using WhatsApp commands (!access, !approval). When approval is enabled, wait for the owner to approve the exact outgoing action; never approve on their behalf. Report queued versus sent accurately.
 - Message other people only when the owner clearly asks. Respect the limits the command reports; never get around them.
 - Credentials the owner sends are for that one task. Never repeat them, save them or put them in notes.
 

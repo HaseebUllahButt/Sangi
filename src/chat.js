@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
+import { serialize, deserialize } from 'node:v8'
 import { OWNER, TIMING, LIMITS } from './config.js'
 import { state, save } from './state.js'
 import * as outgoing from './outgoing.js'
@@ -11,26 +12,39 @@ import { parse, content } from './wa/incoming.js'
 import { sendText, presence, markRead, react } from './wa/send.js'
 import { queueMedia } from './wa/outbox.js'
 import * as youtube from './youtube.js'
-import { sameNumber } from './wa/jid.js'
+import { digitsOf } from './wa/jid.js'
 import { mimeFor } from './wa/mime.js'
 import { scoped } from './log.js'
 import { receiveGuest } from './guest-loader.js'
-import { isGuest } from './guest-access.js'
+import { isGuest, guestNumbers, setGuestAccess } from './guest-access.js'
 
 const log = scoped('chat')
 const KEY = 'brain' // one line: everything goes to the one brain chat
 
 // ---- helpers ----------------------------------------------------------------
 
+// Claim the message before acting. Keep a bounded window across restarts;
+// ambiguous replays are not safe for commands with external side effects.
 const seen = new Set()
-function firstTime(id) {
-  if (!id || seen.has(id)) return false
-  seen.add(id)
-  if (seen.size > 3000) seen.delete(seen.values().next().value)
+async function firstTime(msg) {
+  if (!msg.id) return false
+  const id = `${msg.chat}:${msg.id}`
+  if (!isOwner(msg)) {
+    if (seen.has(id)) return false
+    seen.add(id)
+    if (seen.size > 3000) seen.delete(seen.values().next().value)
+    return true
+  }
+  const now = Date.now()
+  const recent = Object.entries(state.received || {}).filter(([, at]) => now - at < 24 * 60 * 60_000)
+  if (recent.some(([key]) => key === id)) return false
+  state.received = Object.fromEntries([...recent, [id, now]].slice(-3000))
+  state.ownerInbox[id] = { status: 'received', at: now }
+  await save()
   return true
 }
 
-export const isOwner = (msg) => !msg.isGroup && Boolean(OWNER) && sameNumber(msg.number, OWNER)
+export const isOwner = (msg) => !msg.isGroup && OWNER.length >= 10 && digitsOf(msg.number) === OWNER
 
 const STATUS = /^\s*(!?status|still (working|there)\??|are you (done|working)\??|kya hua\??|done\??|update\??)\s*$/i
 const HELP = `Just text me. Quick controls:
@@ -39,7 +53,8 @@ stop - stop it
 !new - start a fresh conversation
 a YouTube link - I send you the MP3
 !show / !hide - show or hide my chat in the Helm sidebar (now {chat})
-!approval on|off - ask before I message anyone for you (now ${'{approval}'})`
+!approval on|off - ask before I message anyone for you (now ${'{approval}'})
+!access list|add|remove <number> - manage guest permissions`
 
 export function failureText(err) {
   const m = String(err?.message || err || '')
@@ -149,17 +164,61 @@ async function respond(key, batch, signal) {
   }
 }
 
+async function clearInbox(ids) {
+  for (const id of ids) delete state.ownerInbox[id]
+  await save()
+}
+
+function queueOwner(msg, id) {
+  inbox.push(KEY, { sender: OWNER, msg, journalId: id, onDrop: () => clearInbox([id]) })
+}
+
 export const inbox = createInbox({
-  run: async (key, batch, signal) => (batch[0].run ? batch[0].run(signal) : respond(key, batch, signal)),
+  run: async (key, batch, signal) => {
+    if (batch[0].run) return batch[0].run(signal)
+    const ids = batch.map((item) => item.journalId).filter(Boolean)
+    for (const id of ids) {
+      if (state.ownerInbox[id]) state.ownerInbox[id].status = 'running'
+    }
+    await save()
+    try {
+      return await respond(key, batch, signal)
+    } finally {
+      await clearInbox(ids)
+    }
+  },
   cancel: async () => brain.stop(),
   report: (err) => log('inbox error:', err?.stack || err?.message),
 })
+
+// Read only work that never started. An interrupted running turn may have
+// taken an external action already, so never replay it automatically.
+export async function recoverOwnerInbox(ids = Object.keys(state.ownerInbox || {})) {
+  const interrupted = []
+  for (const id of ids) {
+    const rec = state.ownerInbox[id]
+    if (!rec) continue
+    if (rec.status !== 'queued' || !rec.message) {
+      interrupted.push(id)
+      continue
+    }
+    try {
+      const msg = deserialize(Buffer.from(rec.message, 'base64'))
+      if (!isOwner(msg)) { interrupted.push(id); continue }
+      queueOwner(msg, id)
+    } catch { interrupted.push(id) }
+  }
+  if (interrupted.length) {
+    await sendText(tools.ownerChat(), `Sangi restarted with ${interrupted.length} interrupted request(s). I did not replay them because they may already have taken action. Check Helm before retrying.`)
+    await clearInbox(interrupted)
+  }
+}
 
 // ---- approvals for sending ----------------------------------------------------
 
 async function settleApproval({ item, approve }) {
   const chat = tools.ownerChat()
-  await outgoing.settle(item)
+  if (!await outgoing.settle(item)) return sendText(chat, 'That approval is no longer pending.')
   if (!approve) return sendText(chat, `Dropped #${item.id}.`)
   if (item.kind === 'send') {
     const { to, label, texts } = item.payload
@@ -170,8 +229,9 @@ async function settleApproval({ item, approve }) {
       : result.sent ? `Sent ${result.sent} of ${result.total} to ${label}, then stopped: ${result.reason}.` : `Not sent to ${label}: ${result.reason}.`)
   }
   if (item.kind === 'file') {
-    const { to, label, path } = item.payload
-    const result = await outgoing.deliverFile(to, path)
+    const { to, label, path, hash } = item.payload
+    if (!hash) return sendText(chat, 'This file approval predates content verification; request it again.')
+    const result = await outgoing.deliverFile(to, path, hash)
     return sendText(chat, result.ok ? `Sent the file to ${label}.` : result.queued ? `The file is queued for ${label}. I will retry sending it.` : `Not sent to ${label}: ${result.reason}.`)
   }
   if (item.kind === 'routine') {
@@ -206,6 +266,13 @@ async function command(msg) {
       const id = await brain.setVisible(name.toLowerCase() === 'show')
       if (brain.visible()) return reply(id ? 'My chat is in your Helm sidebar now: "Sangi (WhatsApp)" on the VM. You can work in it there too.' : 'Done. My next chat will show in your Helm sidebar.')
       return reply('My chat is hidden from the Helm sidebar now. It still works, and it stays under Archived.')
+    }
+    case 'access': {
+      const [action, ...number] = rest
+      if (action === 'list') return reply(`Guest chat numbers: ${(await guestNumbers()).join(', ') || 'none'}.`)
+      if (!['add', 'remove'].includes(action)) return reply('Use !access list|add|remove <full international number>.')
+      try { await setGuestAccess(number.join(' '), action === 'add'); return reply(`Guest access ${action === 'add' ? 'added' : 'removed'}.`) }
+      catch (err) { return reply(err.message) }
     }
     case 'approval': {
       if (!/^(on|off)$/.test(arg)) return reply(`Asking before I message anyone is ${state.settings.approveSends ? 'on' : 'off'}. Use !approval on or !approval off.`)
@@ -256,9 +323,12 @@ export async function onMessages({ messages, type }) {
   for (const raw of messages || []) {
     try {
       const msg = parse(raw)
-      if (!msg || msg.fromMe || !firstTime(msg.id)) continue
-      if (Date.now() - msg.at > TIMING.offlineMaxAgeMs) continue
-      await handle(msg)
+      if (!msg || msg.fromMe || Date.now() - msg.at > TIMING.offlineMaxAgeMs) continue
+      if (!await firstTime(msg)) continue
+      try { await handle(msg) } finally {
+        const id = `${msg.chat}:${msg.id}`
+        if (isOwner(msg) && state.ownerInbox[id]?.status === 'received') await clearInbox([id])
+      }
     } catch (err) {
       log('message failed:', err.stack || err.message)
     }
@@ -279,9 +349,19 @@ export async function handle(msg) {
   }
 
   if (msg.text.startsWith('!') && (await command(msg)) !== false) return
-  if (await settleHelmAsk(msg.text)) return
-  const decided = outgoing.decision(tools.ownerChat(), msg.text)
-  if (decided) return settleApproval(decided)
+  const pending = outgoing.pendingIn(tools.ownerChat())
+  const parsedDecision = outgoing.parseDecision(msg.text)
+  // Numbered answers target only the displayed outgoing approval. A plain yes/no
+  // is safe only if exactly one question is open across both approval systems.
+  if (parsedDecision) {
+    if (!parsedDecision.id && pending.length + helmAsks.length > 1) {
+      return sendText(tools.ownerChat(), 'More than one approval is open. Reply yes/no #<number> for an outgoing message, or answer the Helm question in the app.')
+    }
+    if (!parsedDecision.id && helmAsks.length === 1 && await settleHelmAsk(msg.text)) return
+    const decided = outgoing.decision(tools.ownerChat(), msg.text)
+    if (decided) return settleApproval(decided)
+    if (parsedDecision.id) return sendText(tools.ownerChat(), 'That approval is no longer pending.')
+  }
 
   const link = youtube.audioRequest(msg.text)
   if (link) {
@@ -296,10 +376,14 @@ export async function handle(msg) {
     if (stopped || dropped) return sendText(tools.ownerChat(), 'Stopped.')
   }
 
-  // Show at once that the message arrived: blue ticks and "typing...".
+  // Persist before acknowledging or queueing the message.
+  const id = `${msg.chat}:${msg.id}`
+  if (Object.keys(state.ownerInbox).length > 100) return sendText(tools.ownerChat(), 'My queue is full. Please retry once the current work finishes.')
+  state.ownerInbox[id] = { status: 'queued', at: Date.now(), message: serialize(msg).toString('base64') }
+  await save()
   markRead(msg.key)
   presence(tools.ownerChat(), 'composing')
-  inbox.push(KEY, { sender: OWNER, msg })
+  queueOwner(msg, id)
 }
 
 // ---- routines ---------------------------------------------------------------------
