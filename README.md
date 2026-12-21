@@ -1,63 +1,72 @@
 # Sangi
 
-Your personal assistant on WhatsApp, powered by Helm.
-
-You text Sangi. Sangi passes the message to one long-lived Helm chat (the "brain") and sends its answer back to WhatsApp. The brain is a real coding agent in your Helm network, so it can work on any of your machines, run commands, read and write files, browse, and start helpers. You can also open the same chat in the Helm app.
-
-By default only the configured owner receives answers. Optional guests have separate chats without access to the owner's Helm machines.
-
-## What you can do
-
-| You send | What happens |
-| --- | --- |
-| Any message, voice note, picture or file | The brain gets it and answers |
-| `status` or "still working?" | Says what it is doing, at once |
-| `stop` or `bas karo` | Stops the current work |
-| `!new` | Starts a fresh brain chat |
-| `!approval on` / `!approval off` | Ask before it messages anyone for you (on by default) |
-| `yes` / `no` | Answers the open question: a Helm approval, or a message waiting to go out |
-
-The brain can also:
-- set reminders and repeating jobs ("every morning at 9 check X and tell me"), and list, pause or cancel them;
-- send you files and pictures;
-- message other people for you. It shows you the message first and waits for your yes. Hard limits always apply: 10 messages per request, 30 per hour, 15 per hour to one person. If that person says "stop", the rest is dropped and you are told.
-
-### Reliability and trust boundaries
-
-- The owner is matched by their full configured international phone number. The local bridge can request outgoing sends, but it cannot grant its own approvals or change guest permissions. Only owner WhatsApp controls can do that. On upgrade from older releases, send approval is re-enabled until the owner explicitly changes it.
-- Reply yes #ID or no #ID to a specific outgoing approval. A plain yes/no is accepted only when exactly one question is open. Each file approval is tied to the file's bytes; if it changes before delivery, a new approval is required.
-- The rolling send quota is reserved before network I/O and persisted; uncertain delivery is counted conservatively. Media retries keep the same message ID and a local snapshot of the exact bytes, not a mutable source path. WhatsApp remains the external delivery system; this does not guarantee exactly-once delivery.
-- Queued owner turns survive a process restart. A running turn is not replayed automatically because it may have taken external action; Sangi reports the interruption so you can inspect Helm.
-- Sangi and Helm run with the permissions of their host account. This is not a sandbox or a security boundary against an arbitrary process that can change local state.
-
-It keeps lasting notes about you in `assistant/MEMORY.md` (not in git).
-
-## Run it
-
-On the machine that runs Helm (normally the VM):
-
-```sh
-npm install
-cp .env.example .env     # set OWNER_NUMBER and HELM_ACCOUNT
-npm start
-```
-
-Scan the QR code (WhatsApp > Linked Devices), or set `PAIR_PHONE_NUMBER` to get a code. `helm agents` lists the accounts you can use for `HELM_ACCOUNT`.
-
-`npm run check` checks the code and runs the tests. The tests use a fake Helm and a fake WhatsApp.
-
-## How it is built
+Send a WhatsApp message, voice note or file to a [Helm](https://github.com/HaseebUllahButt/Helm) chat.
+Open the same chat in Helm to follow the work. The agent can run commands and change files on your machines.
 
 ```mermaid
 flowchart LR
-  WA[Your WhatsApp] --> wa[src/wa: connect, read, send]
-  wa --> chat[src/chat.js: owner only, commands, queue]
-  chat --> brain[src/brain.js]
-  brain --> helm[src/helm.js: Helm's own client]
-  helm --> agent[Helm chat on the VM]
-  agent -- runs --> cli[scripts/sangi.js]
-  cli --> bridge[src/bridge.js] --> tools[src/tools.js: files, reminders, sending]
+  A[WhatsApp] <--> B[Sangi]
+  B <--> C[Helm chat]
+  C <--> D[Your computers]
 ```
+
+## Try it on WhatsApp
+
+> Every weekday at 9 am, remind me to review my open pull requests.
+
+Ask Sangi to list your reminders, pause one or cancel it.
+Send `status` for a progress report or `stop` to interrupt a task.
+
+## Set up
+
+Use Node.js 22 or later on the machine that runs Helm. Run `helm agents` to find your account name.
+
+```sh
+npm install
+cp .env.example .env
+```
+
+Set `OWNER_NUMBER` to your full international phone number and `HELM_ACCOUNT` to the account name in `.env`.
+Run `npm start`. Open **Linked Devices** in WhatsApp and scan the QR code.
+For a pairing code, set `PAIR_PHONE_NUMBER` before you start.
+
+## Controls
+
+| You send | What happens |
+| --- | --- |
+| Any message, voice note, picture or file | The Helm chat receives it and replies |
+| `status` or "still working?" | Says what it is doing, at once |
+| `stop` or `bas karo` | Stops the current work |
+| `!new` | Starts a new Helm chat |
+| `!approval on` / `!approval off` | Ask before it messages anyone for you (on by default) |
+| `yes` / `no` | Answers the open question: a Helm approval, or a message waiting to go out |
+
+## Who can do what
+
+Only the owner gets answers by default. Guests use separate chats without access to the owner's Helm machines.
+Sangi runs with the host account's permissions. Protect its login files in `creds/` and its local notes in `assistant/MEMORY.md`.
+
+Sangi asks before sending messages to other people by default. Reply `yes #ID` or `no #ID` to choose a request.
+A plain yes or no works when only one question is open.
+
+Sangi allows up to 10 messages per request, 30 per hour and 15 per hour to one person.
+If a recipient replies “stop”, Sangi cancels the rest and tells you.
+
+<details>
+<summary>Approvals, retries and restarts</summary>
+
+- Only the owner can approve sends or change guest permissions through WhatsApp. Upgrades from older releases turn approvals back on.
+- A changed file needs new approval. Sangi keeps a copy of the approved bytes and reuses the same message ID for retries.
+- Sangi counts a send before delivery. Uncertain deliveries count toward the limit. WhatsApp can still deliver duplicates.
+- Queued requests survive restarts. Sangi reports interrupted work so you can inspect the chat before repeating an action.
+- Other processes with access to the same local files can change Sangi's state.
+
+</details>
+
+<details>
+<summary>Code map and tests</summary>
+
+`npm run check` checks the code and runs the tests. The tests use a fake Helm and a fake WhatsApp.
 
 | Place | What it holds |
 | --- | --- |
@@ -72,3 +81,5 @@ flowchart LR
 | `assistant/AGENTS.md` | The brain's voice and rules |
 | `data/` | What the bot saves (not in git) |
 | `creds/` | WhatsApp login (not in git) |
+
+</details>
