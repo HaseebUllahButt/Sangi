@@ -35,3 +35,9 @@ image_gen/
 # The assistant's private notes about the owner
 assistant/*
 !assistant/AGENTS.md
+!assistant/skills/
+assistant/skills/*
+!assistant/skills/music.md
+
+# Personal add-ons and their accounts
+addons/

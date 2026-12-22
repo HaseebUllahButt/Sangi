@@ -21,6 +21,7 @@ export const DIRS = {
   // The brain chat works in this folder. Its AGENTS.md is the assistant's
   // voice and rules; its MEMORY.md is what it keeps about the owner.
   assistant: process.env.ASSISTANT_DIR || join(ROOT, 'assistant'),
+  addons: process.env.ADDONS_DIR || join(ROOT, 'addons'),
 }
 
 export const FILES = {
@@ -34,7 +35,8 @@ export const FILES = {
 export const OWNER = digits(process.env.OWNER_NUMBER || process.env.ADMIN_NUMBER || String(process.env.ALLOWED_NUMBERS || '').split(',')[0])
 
 // Guests can talk to the assistant without gaining the owner's machine access.
-export const CHAT_GUESTS = String(process.env.CHAT_GUEST_NUMBERS || '').split(',').map(digits).filter((n) => n.length >= 10)
+const numbers = (list) => String(list || '').split(',').map(digits).filter((n) => n.length >= 10)
+export const CHAT_GUESTS = numbers(process.env.CHAT_GUEST_NUMBERS)
 
 export const TIMEZONE = process.env.TIMEZONE || 'Asia/Karachi'
 export const PAIR_PHONE_NUMBER = digits(process.env.PAIR_PHONE_NUMBER)
@@ -51,6 +53,11 @@ export const HELM = {
   hide: process.env.HELM_HIDE !== '0',
   turnTimeoutMs: int('TURN_TIMEOUT_MS', 30 * 60_000),
   pollMs: 300,
+  helperPollMs: 5000,
+  // How long a turn that Helm calls cut off must stay quiet before the bot believes it.
+  cutGraceMs: 5000,
+  // Reminders wait while a scheduled task runs, so do not wait long for its helpers.
+  scheduledHelperMs: 20 * 60_000,
 }
 
 // YouTube to MP3 (src/youtube.js). Some servers are blocked by YouTube; set
@@ -64,6 +71,9 @@ export const YTDLP = {
   quality: process.env.YTDLP_QUALITY || '160K',
   timeoutMs: int('YTDLP_TIMEOUT_MS', 10 * 60_000),
 }
+
+// Waits before a message that the busy AI service refused goes out again.
+export const REFUSED_WAITS_MS = [1000, 2000, 4000, 8000, 15_000, 30_000, 30_000]
 
 export const LIMITS = {
   maxText: 3900,
@@ -80,12 +90,22 @@ export const LIMITS = {
 
 export const TIMING = {
   typingRefreshMs: 3000,
+  // One progress line for a slow task. It changes in place, so it never floods the chat.
+  liveAfterMs: 12_000,
+  liveEveryMs: 8000,
+  liveEditMs: 14 * 60_000, // WhatsApp refuses edits after 15 minutes
   burstQuietMs: 180,
-  forwardQuietMs: 900,
+  bundleQuietMs: 900,
+  // The owner forwards files first and types the order a few seconds later.
+  forwardQuietMs: 3500,
   burstMaxWaitMs: 3000,
+  forwardMaxWaitMs: 10_000,
   approvalTtlMs: 60 * 60_000,
   routineTickMs: 15_000,
+  helperPickupMs: 12 * 60 * 60_000,
   offlineMaxAgeMs: 10 * 60_000,
+  // The owner's messages still count after a long outage. Their ids are saved, so none runs twice.
+  ownerMaxAgeMs: 12 * 60 * 60_000,
   reconnectBaseMs: 1000,
   reconnectMaxMs: 60_000,
   outboxRetryMs: 60_000,

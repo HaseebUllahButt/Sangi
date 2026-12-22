@@ -51,9 +51,12 @@ export function createInbox({ run, cancel, report = () => {} }) {
       const l = line(key)
       if (!l.waiting.length) l.firstAt = Date.now()
       l.waiting.push(item)
-      const quiet = l.waiting.some(w => w.bundle) ? TIMING.forwardQuietMs : TIMING.burstQuietMs
+      // Material without an order waits for the order. A typed order ends that wait.
+      const quiet = item.bare ? TIMING.forwardQuietMs
+        : l.waiting.some(w => w.bundle) ? TIMING.bundleQuietMs : TIMING.burstQuietMs
+      const longest = l.waiting.some(w => w.bare) ? TIMING.forwardMaxWaitMs : TIMING.burstMaxWaitMs
       const now = Date.now()
-      l.readyAt = item.alone ? now : Math.min(now + quiet, l.firstAt + TIMING.burstMaxWaitMs)
+      l.readyAt = item.alone ? now : Math.min(now + quiet, l.firstAt + longest)
       if (!l.busy) schedule(key, Math.max(0, l.readyAt - now))
     },
 
@@ -75,7 +78,6 @@ export function createInbox({ run, cancel, report = () => {} }) {
       if (!l) return { stopped: false, dropped: 0 }
       const drop = l.waiting.filter((w) => force || w.sender === sender)
       l.waiting = l.waiting.filter((w) => !drop.includes(w))
-      for (const w of drop) w.onDrop?.()
       const dropped = drop.length
       let stopped = false
       if (l.busy && (force || l.busy.sender === sender)) {
@@ -83,6 +85,7 @@ export function createInbox({ run, cancel, report = () => {} }) {
         stopped = true
         await cancel(key).catch(() => {})
       }
+      await Promise.all(drop.map((w) => w.onDrop?.()))
       return { stopped, dropped }
     },
 

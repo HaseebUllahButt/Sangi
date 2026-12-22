@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { writeFile, mkdir } from 'node:fs/promises'
+import sharp from 'sharp'
 
 fakeHelmInstall()
 
@@ -39,6 +40,8 @@ const helm = fakeBrain((text, p) => {
 })
 const { HELM, TIMING } = await import('../src/config.js')
 HELM.pollMs = 15
+TIMING.forwardQuietMs = 600
+TIMING.liveAfterMs = 60_000
 
 const { setSocket } = await import('../src/wa/context.js')
 const identity = await import('../src/wa/identity.js')
@@ -245,26 +248,78 @@ test('a file to another person waits for approval and then reaches only that per
     return { items: [['command'], ['text', 'Ready for approval.']] }
   }
   await send(textMsg({ from: OWNER, text: 'send this song to 923222222222' }))
-  await until(() => textsTo(dm(OWNER)).some((text) => /Send song.mp3 to \+923222222222/.test(text)))
+  await until(() => textsTo(dm(OWNER)).some((text) => /Send song.mp3 .*to \+923222222222/.test(text)))
   assert.equal(sock.sent.some((item) => item.jid === dm(target) && item.fileName === 'song.mp3'), false)
   await send(textMsg({ from: OWNER, text: 'yes' }))
   await until(() => sock.sent.some((item) => item.jid === dm(target) && item.fileName === 'song.mp3'))
   assert.ok(textsTo(dm(OWNER)).some((text) => /Sent the file to \+923222222222/.test(text)))
 })
 
-test('the owner can enable direct sends and confirm a specific pending file', async () => {
+test('agent-callable controls cannot weaken or approve sends; owner controls still work', async () => {
   const target = '923444444444'
   const path = join(mkdtempSync(join(tmpdir(), 'sangi-direct-file-')), 'track.mp3')
   await writeFile(path, 'sample audio')
   const waiting = await tools.run('send-file', { to: target, path })
   const id = waiting.match(/#(\d+)/)?.[1]
   assert.ok(id)
-  assert.match(await tools.run('direct-sends', { enabled: true }), /enabled/)
-  assert.match(await tools.run('confirm-file', { id }), /Sent the file/)
+  assert.match(await tools.run('direct-sends', { enabled: true }), /Only the owner/)
+  assert.match(await tools.run('confirm-file', { id }), /Only the owner/)
+  assert.match(await tools.run('access', { action: 'add', number: STRANGER }), /Only the owner/)
+  assert.equal(stateStore.state.settings.approveSends, true)
+  assert.equal(await guestAccess.isGuest({ number: STRANGER, isGroup: false }), false)
+  assert.equal(sock.sent.some((item) => item.jid === dm(target)), false)
+  await send(textMsg({ from: OWNER, text: 'yes #' + id }))
   assert.ok(sock.sent.some((item) => item.jid === dm(target) && item.fileName === 'track.mp3'))
-  assert.match(await tools.run('confirm-file', { id }), /No pending/)
+  await send(textMsg({ from: OWNER, text: 'yes #' + id }))
+  assert.equal(sock.sent.filter((item) => item.jid === dm(target) && item.fileName === 'track.mp3').length, 1)
+  await send(textMsg({ from: OWNER, text: '!approval off' }))
   assert.equal(stateStore.state.settings.approveSends, false)
-  await tools.run('direct-sends', { enabled: false })
+  await send(textMsg({ from: OWNER, text: '!approval on' }))
+  assert.equal(stateStore.state.settings.approveSends, true)
+  await send(textMsg({ from: OWNER, text: '!access add ' + STRANGER }))
+  assert.equal(await guestAccess.isGuest({ number: STRANGER, isGroup: false }), true)
+  await send(textMsg({ from: OWNER, text: '!access remove ' + STRANGER }))
+  assert.equal(await guestAccess.isGuest({ number: STRANGER, isGroup: false }), false)
+})
+
+test('bare approval is ambiguous; numbered reply selects precisely one', async () => {
+  const a = '923555555555', b = '923666666666'
+  const id = (await tools.run('send', { to: a, texts: ['first'] })).match(/#(\d+)/)[1]
+  const other = (await tools.run('send', { to: b, texts: ['second'] })).match(/#(\d+)/)[1]
+  await send(textMsg({ from: OWNER, text: 'yes' }))
+  assert.deepEqual(textsTo(dm(a)), [])
+  assert.deepEqual(textsTo(dm(b)), [])
+  await send(textMsg({ from: OWNER, text: 'yes #' + id }))
+  assert.deepEqual(textsTo(dm(a)), ['first'])
+  assert.deepEqual(textsTo(dm(b)), [])
+  await send(textMsg({ from: OWNER, text: 'no #' + other }))
+  assert.deepEqual(textsTo(dm(b)), [])
+})
+
+test('a changed file is never sent under an old approval', async () => {
+  const target = '923777777777'
+  const path = join(mkdtempSync(join(tmpdir(), 'sangi-changed-file-')), 'draft.txt')
+  await writeFile(path, 'approved version')
+  const id = (await tools.run('send-file', { to: target, path })).match(/#(\d+)/)[1]
+  await writeFile(path, 'different version')
+  await send(textMsg({ from: OWNER, text: 'yes #' + id }))
+  assert.equal(sock.sent.some((item) => item.jid === dm(target)), false)
+  assert.ok(textsTo(dm(OWNER)).some((text) => /file changed since approval/.test(text)))
+})
+
+test('owner identity does not match a phone-number suffix', async () => {
+  assert.equal(chat.isOwner({ isGroup: false, number: OWNER.slice(2) }), false)
+  assert.equal(chat.isOwner({ isGroup: false, number: OWNER }), true)
+  assert.equal(chat.isOwner({ isGroup: true, number: OWNER }), false)
+})
+
+test('owner command replay is rejected after state reload', async () => {
+  const id = 'same-command-after-restart'
+  await send(textMsg({ from: OWNER, text: '!approval off', id }))
+  await send(textMsg({ from: OWNER, text: '!approval on' }))
+  await stateStore.load()
+  await send(textMsg({ from: OWNER, text: '!approval off', id }))
+  assert.equal(stateStore.state.settings.approveSends, true)
 })
 
 test('reminders and scheduled tasks reach the owner', async () => {
@@ -421,8 +476,9 @@ test('separate orders start together, corrections steer one job, and a third fin
 })
 
 test('clarification keeps a large forwarded bundle, including a picture, away from unrelated work', async () => {
-  const path = join(process.env.ASSISTANT_DIR, 'quiz.png')
-  await writeFile(path, 'image content')
+  const path = join(process.env.ASSISTANT_DIR, 'quiz.jpg')
+  const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'white' } }).png().toBuffer()
+  await writeFile(path, png)
   const before = delivered().length
   let input
   route = data => {
@@ -433,7 +489,7 @@ test('clarification keeps a large forwarded bundle, including a picture, away fr
   plan = async () => ({ items: [['text', 'sent to worker']] })
   for (let n = 1; n <= 10; n++) {
     const text = 'forward ' + n
-    const files = n === 2 ? [{ path, mime: 'image/png' }] : []
+    const files = n === 2 ? [{ path, mime: 'image/jpeg' }] : []
     const key = { remoteJid: dm(OWNER), id: 'bundle-' + n }
     chat.inbox.push('dispatch', { sender: OWNER, msg: { key, kind: files.length ? 'image' : 'text', forwarded: true, text }, body: Promise.resolve({ text, files }) })
   }
@@ -447,9 +503,12 @@ test('clarification keeps a large forwarded bundle, including a picture, away fr
   await send(textMsg({ from: OWNER, id: 'quiz-request', text: 'prep sheet please' }))
   await until(() => textsTo(dm(OWNER)).filter(t => t === 'sent to worker').length === 2)
   const quiz = delivered().at(-1).p
-  assert.equal(quiz.attachments[0].data, Buffer.from('image content').toString('base64'))
-  assert.match(quiz.data, /forward 1.*quiz.png.*forward 10.*prep sheet please/s)
-  assert.doesNotMatch(quiz.data, /train times/)
+  assert.deepEqual(quiz.attachments[0], {
+    mime: 'image/png', filename: 'quiz.png', name: 'quiz.png', data: png.toString('base64'),
+  })
+  assert.match(quiz.data, /forward 1.*quiz.jpg.*forward 10.*prep sheet please/s)
+  // The other order may show as background, never as part of this one.
+  assert.doesNotMatch(quiz.data.split('[Recent WhatsApp chat')[0], /train times/)
   for (let n = 1; n < 10; n++) assert.deepEqual(reactions('bundle-' + n), [])
   assert.deepEqual(reactions('bundle-10'), ['❓', ''])
   assert.deepEqual(reactions('quiz-request'), ['👀', '✅'])
@@ -490,6 +549,23 @@ test('a blank decision gets one retry without repeating the order or starting it
   assert.deepEqual(requests.map(m => m.length), [1, 0])
   assert.equal(delivered().length, before + 1)
   assert.doesNotMatch(routed().at(-1), /prepare a study guide|AGENTS\.md/)
+})
+
+test('a missing casual reply gets one retry and keeps the job from starting twice', async () => {
+  const before = delivered().length
+  let attempts = 0
+  route = () => ({
+    jobs: [{ ids: [1], title: 'Review' }],
+    say: [2],
+    reply: ++attempts === 1 ? '' : 'Got it.',
+  })
+  plan = async () => ({ items: [['text', 'review complete']] })
+  await send(textMsg({ from: OWNER, text: 'Review the notes' }))
+  await send(textMsg({ from: OWNER, text: 'Thank you' }))
+  await until(() => textsTo(dm(OWNER)).includes('review complete'))
+  assert.ok(textsTo(dm(OWNER)).includes('Got it.'))
+  assert.equal(attempts, 2)
+  assert.equal(delivered().length, before + 1)
 })
 
 test('typing reaches the incoming WhatsApp chat immediately, on follow-up and throughout work', async t => {
@@ -566,4 +642,24 @@ test('a slow or rejected reaction never blocks the reply or overwrites the final
   assert.deepEqual(reactions('slow-reaction'), [])
   reject(Error('offline'))
   await until(() => reactions('slow-reaction').includes('✅'))
+})
+
+test('restart recovers queued owner work but never replays an in-flight turn', async () => {
+  const { serialize } = await import('node:v8')
+  const { parse } = await import('../src/wa/incoming.js')
+  const queued = parse(textMsg({ from: OWNER, text: 'queued before restart' }))
+  const id = queued.chat + ':' + queued.id
+  const interrupted = 'interrupted-record'
+  stateStore.state.ownerInbox[id] = { status: 'queued', at: Date.now(), message: serialize(queued).toString('base64') }
+  stateStore.state.ownerInbox[interrupted] = { status: 'running', at: Date.now(), message: serialize(queued).toString('base64') }
+  await stateStore.save()
+  await stateStore.load()
+  const before = delivered().length
+  plan = async () => ({ items: [['text', 'Recovered queued request.']] })
+  await chat.recoverOwnerInbox([id, interrupted])
+  await until(() => textsTo(dm(OWNER)).includes('Recovered queued request.'))
+  await until(() => !stateStore.state.ownerInbox[id])
+  assert.equal(delivered().length, before + 1)
+  assert.ok(textsTo(dm(OWNER)).some((t) => /1 interrupted request/.test(t)))
+  assert.equal(stateStore.state.ownerInbox[interrupted], undefined)
 })

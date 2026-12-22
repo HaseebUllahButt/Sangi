@@ -1,4 +1,4 @@
-import { OWNER, HELM } from './config.js'
+import { OWNER, HELM, TIMING } from './config.js'
 import * as stateStore from './state.js'
 import * as contacts from './wa/contacts.js'
 import * as wa from './wa/connection.js'
@@ -8,8 +8,9 @@ import * as helm from './helm.js'
 import { syncSidebar } from './brain.js'
 import * as tools from './tools.js'
 import * as routines from './routines.js'
-import { onMessages, runRoutine } from './chat.js'
-import { log } from './log.js'
+import { onMessages, runRoutine, resumeTasks, recoverOwnerInbox } from './chat.js'
+import { flushReplies } from './replies.js'
+import { log, protectSignalLogs } from './log.js'
 
 async function checkHelm() {
   try {
@@ -23,6 +24,16 @@ async function checkHelm() {
   }
 }
 
+// Repeat what no agent had, and follow the work that agents have. Helm can start
+// after the bot, for example when the machine reboots.
+async function pickUp(keys) {
+  for (let n = 0; n < 12 && !await helm.accounts().then(() => true, () => false); n++) {
+    await new Promise(resolve => setTimeout(resolve, 10_000))
+  }
+  await recoverOwnerInbox(keys)
+  await resumeTasks()
+}
+
 async function main() {
   if (!OWNER) throw new Error('set OWNER_NUMBER in .env (your number, digits only)')
   await stateStore.load()
@@ -33,11 +44,21 @@ async function main() {
   const runNow = (r) => routines.runOne(r, runRoutine)
   await bridge.start((name, args) => tools.run(name, args, { runNow }))
 
+  // Only messages from before this start. New ones take the normal way in.
+  let waiting = Object.keys(stateStore.state.ownerInbox)
   await wa.start({
     onMessages,
-    onOpen: () => routines.start(runRoutine),
+    onOpen: () => {
+      routines.start(runRoutine)
+      flushReplies().catch(err => log('could not send waiting answers:', err.message))
+      if (!waiting) return
+      const keys = waiting
+      waiting = null
+      pickUp(keys).catch(err => log('could not pick up earlier work:', err.message))
+    },
   })
   startRetryLoop()
+  setInterval(() => flushReplies().catch(() => {}), TIMING.outboxRetryMs).unref()
   log(`Sangi is up for +${OWNER}`)
 }
 
@@ -48,12 +69,15 @@ function shutdown(signal) {
   log('shutting down on', signal)
   routines.stop()
   bridge.stop()
-  process.exit(0)
+  // Let the last change reach the disk.
+  const limit = new Promise(resolve => setTimeout(resolve, 3000))
+  Promise.race([stateStore.save(), limit]).catch(() => {}).finally(() => process.exit(0))
 }
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('unhandledRejection', (err) => log('unhandled:', err?.stack || err))
 
+protectSignalLogs()
 main().catch((err) => {
   log('start failed:', err.stack || err.message)
   process.exit(1)

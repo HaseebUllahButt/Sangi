@@ -1,5 +1,5 @@
 import { getContentType } from '@whiskeysockets/baileys'
-import { isGroup, normalize, digitsOf, userPart, isPhoneJid } from './jid.js'
+import { isGroup, isBroadcast, normalize, digitsOf, userPart, isPhoneJid } from './jid.js'
 import * as identity from './identity.js'
 import * as contacts from './contacts.js'
 import { wasSent } from './send.js'
@@ -13,13 +13,16 @@ import { log } from '../log.js'
 const SKIP_TYPES = new Set([
   'protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage',
   'messageContextInfo', 'pollUpdateMessage', 'keepInChatMessage', 'call',
+  // An album header arrives before its pictures and holds nothing itself.
+  'albumMessage', 'encReactionMessage', 'pinInChatMessage', 'placeholderMessage',
 ])
 
 function unwrap(message) {
   let msg = message || {}
   for (let i = 0; i < 4; i++) {
     const inner = msg.ephemeralMessage?.message || msg.viewOnceMessage?.message ||
-      msg.viewOnceMessageV2?.message || msg.documentWithCaptionMessage?.message ||
+      msg.viewOnceMessageV2?.message || msg.viewOnceMessageV2Extension?.message ||
+      msg.documentWithCaptionMessage?.message || msg.associatedChildMessage?.message ||
       msg.editedMessage?.message
     if (!inner) break
     msg = inner
@@ -70,10 +73,12 @@ function senderNumber(m) {
 // Returns null for messages that are not worth looking at.
 export function parse(m) {
   if (!m?.message || !m.key?.remoteJid) return null
+  const chat = normalize(m.key.remoteJid)
+  if (isBroadcast(chat)) return null
   const msg = unwrap(m.message)
   const type = getContentType(msg)
   if (!type || SKIP_TYPES.has(type)) return null
-  const chat = normalize(m.key.remoteJid)
+  if (kindOf(msg) === 'other') log('message type without a reader:', type)
   const sender = senderNumber(m)
   const context = contextOf(msg)
   const quotedMsg = context.quotedMessage ? unwrap(context.quotedMessage) : null
@@ -101,6 +106,7 @@ export function parse(m) {
       fromBot: wasSent(context.stanzaId) || identity.isMe(quotedFrom),
       text: textOf(quotedMsg).trim(),
       kind: kindOf(quotedMsg),
+      filename: quotedMsg.documentMessage?.fileName || '',
       message: quotedMsg,
       participant: quotedFrom,
     } : null,
@@ -175,6 +181,7 @@ export async function content(msg, folder, { includePaths = true } = {}) {
       } catch { notes.push('[The image they replied to could not be downloaded.]') }
     }
     const who = q.fromBot ? 'your earlier message' : 'an earlier message'
+    if (q.filename) notes.push(`[They are replying to ${who}, the file ${q.filename}]`)
     if (q.text) notes.push(`[They are replying to ${who}: ${JSON.stringify(q.text.slice(0, 3000))}]`)
   }
 

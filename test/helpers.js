@@ -9,6 +9,7 @@ process.env.DATA_DIR = join(dir, 'data')
 process.env.CREDS_DIR = join(dir, 'creds')
 process.env.OWNER_NUMBER = '923000000001'
 process.env.CHAT_GUEST_NUMBERS = '923000000002'
+process.env.ADDONS_DIR = join(dir, 'addons')
 process.env.HELM_ACCOUNT = 'codex'
 process.env.ASSISTANT_DIR = join(dir, 'assistant')
 process.env.TIMEZONE = 'Asia/Karachi'
@@ -61,7 +62,7 @@ export async function until(check, ms = 3000) {
 export function fakeHelmInstall() {
   const root = join(dir, 'helm')
   const put = (path, body) => { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), body) }
-  put('packages/protocol/index.js', `export const M = { AGENT_LIST: 'agent.list', SESSION_START: 'session.start', SESSION_LIST: 'session.list', SESSION_EVENTS: 'session.events', SESSION_INTERRUPT: 'session.interrupt', SESSION_ANSWER: 'session.answer', SESSION_EFFORT: 'session.effort', SESSION_KILL: 'session.kill', SESSION_ARCHIVE: 'session.archive' }`)
+  put('packages/protocol/index.js', `export const M = { AGENT_LIST: 'agent.list', SESSION_START: 'session.start', SESSION_LIST: 'session.list', SESSION_EVENTS: 'session.events', SESSION_SEND_NOW: 'session.send-now', SESSION_INTERRUPT: 'session.interrupt', SESSION_ANSWER: 'session.answer', SESSION_EFFORT: 'session.effort', SESSION_KILL: 'session.kill', SESSION_ARCHIVE: 'session.archive' }`)
   put('packages/protocol/network.js', `export const requireNetwork = () => ({ self: 'vm1', machines: { vm1: { id: 'vm1', name: 'VM' } } })`)
   put('packages/protocol/reliable-input.js', `export const reliableInput = (rpc, params, { messageId }) => rpc('session.deliver', { ...params, messageId }, 10000)`)
   put('packages/connect/src/hub-client.js', `export const hubRpc = (net, env, method, params) => globalThis.fakeHelm(method, params)`)
@@ -69,7 +70,7 @@ export function fakeHelmInstall() {
     const turns = []; const items = new Map()
     for (const e of events) {
       if (e.type === 'turn.start') turns.push({ turnId: e.turnId, items: [], status: null })
-      if (e.type === 'item.start') { const it = { id: e.id, kind: e.kind, text: '' }; items.set(e.id, it); turns.find((t) => t.turnId === e.turnId)?.items.push(it) }
+      if (e.type === 'item.start') { const it = { id: e.id, kind: e.kind, text: '' }; items.set(e.id, it); turns.findLast((t) => t.turnId === e.turnId)?.items.push(it) }
       if (e.type === 'item.delta') { const it = items.get(e.id); if (it) it.text += e.text }
       if (e.type === 'turn.done') { const t = turns.find((x) => x.turnId === e.turnId); if (t) t.status = e.status }
     }
@@ -81,7 +82,7 @@ export function fakeHelmInstall() {
 
 // A fake brain chat: answer(text) returns { items: [[kind, text]], pending?, hang? }.
 export function fakeBrain(answer) {
-  const log = { events: [], sessions: [], calls: [] }
+  const log = { events: [], sessions: [], calls: [], helpers: {} }
   let seq = 0
   const running = new Map()
   const push = (e) => { log.events.push({ seq: ++seq, ...e }); return seq }
@@ -89,11 +90,12 @@ export function fakeBrain(answer) {
     log.calls.push({ method, p })
     const open = running.get(p.id)
     if (method === 'agent.list') return { agents: [{ id: 'codex', engine: 'codex', available: true }] }
+    if (method === 'session.list' && p.parentId) return { sessions: [] }
     if (method === 'session.list') return { sessions: log.sessions.map(s => ({ ...s.params, ...s })) }
     if (method === 'session.start') { const s = { id: `s${log.sessions.length + 1}`, status: 'idle' }; log.sessions.push({ ...s, params: p }); return { session: s } }
     if (method === 'session.events') {
       const events = log.events.filter((e) => e.seq > (p.since || 0) && e.session === p.id)
-      return { events: p.tail ? events.slice(-p.tail) : events, last: seq, session: { id: p.id, effort: 'high', status: open ? 'working' : 'idle' }, pending: open?.pending || [], hasMore: false }
+      return { events: p.tail ? events.slice(-p.tail) : events, last: seq, session: { id: p.id, effort: 'high', status: open ? 'working' : 'idle', remoteHelpers: log.helpers[p.id] || [] }, pending: open?.pending || [], hasMore: false }
     }
     if (method === 'session.interrupt') {
       if (open) { push({ session: p.id, type: 'turn.done', turnId: open.turnId, status: 'interrupted' }); running.delete(p.id) }
@@ -107,6 +109,11 @@ export function fakeBrain(answer) {
       const steering = p.delivery === 'steer' && open
       const turnId = steering ? open.turnId : `t${seq}`
       const plan = await answer(p.data, p)
+      // Like Helm when the service is busy: the turn ends before it starts.
+      if (plan.refuse) {
+        push({ session: p.id, type: 'turn.done', turnId: local, status: 'error', error: 'Server overloaded; retry later.', startRefused: true })
+        return { ok: true }
+      }
       const current = { turnId, pending: [] }
       running.set(p.id, current)
       setTimeout(async () => {

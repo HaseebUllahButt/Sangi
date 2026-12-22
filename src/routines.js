@@ -11,7 +11,6 @@ import { scoped } from './log.js'
 const log = scoped('routines')
 export const MAX_PER_PERSON = 25
 let timer = null
-let running = false
 
 export function create({ owner, chat, to, kind, text, title, at, repeat }) {
   const mine = state.routines.filter((r) => r.owner === owner && r.active)
@@ -74,37 +73,49 @@ export async function runOne(r, execute) {
   return r.lastResult
 }
 
-async function tick(execute) {
-  if (running) return
-  running = true
+// Items run side by side. A task can take an hour, and a reminder must not wait
+// for it. An item that still runs is not started again.
+const busy = new Set()
+
+async function runDue(r, execute) {
+  busy.add(r.id)
   try {
     const now = Date.now()
-    // Clean out finished one-time items after a week.
-    const before = state.routines.length
-    state.routines = state.routines.filter((r) => !(r.done && now - (r.lastRun || r.createdAt) > 7 * 86_400_000))
-    let changed = state.routines.length !== before
-    for (const r of state.routines.filter((x) => x.active && x.next <= now)) {
-      // Missed by more than six hours while the bot was off: skip a repeating
-      // one to its next time, but still deliver a missed one-time reminder.
-      const late = now - r.next > 6 * 3_600_000
-      if (r.retryAt > now) continue
-      if (!(late && r.repeat)) {
-        const result = await runOne(r, execute)
-        // Retry only personal reminders. Replaying tasks can repeat side effects.
-        if (r.kind === 'reminder' && r.to === r.chat && String(result).startsWith('failed:')) {
-          r.retryAt = Date.now() + 60_000
-          changed = true
-          continue
-        }
+    // Missed by more than six hours while the bot was off: skip a repeating
+    // one to its next time, but still deliver a missed one-time reminder.
+    if (!(r.repeat && now - r.next > 6 * 3_600_000)) {
+      if (r.kind === 'task') {
+        // Still set from before: a restart cut this task off.
+        r.interrupted = Boolean(r.startedAt)
+        r.startedAt = now
+        await save()
       }
-      delete r.retryAt
-      advance(r, Date.now())
-      changed = true
+      const result = await runOne(r, execute)
+      // Retry only personal reminders. Replaying tasks can repeat side effects.
+      if (r.kind === 'reminder' && r.to === r.chat && String(result).startsWith('failed:')) {
+        r.retryAt = Date.now() + 60_000
+        return
+      }
     }
-    if (changed) await save()
+    delete r.retryAt
+    delete r.startedAt
+    delete r.interrupted
+    advance(r, Date.now())
   } finally {
-    running = false
+    busy.delete(r.id)
+    await save()
   }
+}
+
+async function tick(execute) {
+  const now = Date.now()
+  // Clean out finished one-time items after a week.
+  const before = state.routines.length
+  state.routines = state.routines.filter((r) => !(r.done && now - (r.lastRun || r.createdAt) > 7 * 86_400_000))
+  if (state.routines.length !== before) await save()
+  await Promise.all(state.routines
+    .filter((r) => r.active && r.next <= now && !(r.retryAt > now) && !busy.has(r.id))
+    .map((r) => runDue(r, execute)))
 }
 
 export function start(execute) {

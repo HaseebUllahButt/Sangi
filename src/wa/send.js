@@ -1,5 +1,6 @@
 import { LIMITS } from '../config.js'
 import { requireSocket, socket } from './context.js'
+import * as recent from '../recent.js'
 
 // Every message the bot sends goes through sendMsg, so its id is recorded.
 // That is how "a reply to the bot" is recognised in a group.
@@ -49,6 +50,7 @@ export async function sendText(jid, text, quoted) {
     const result = await sendMsg(jid, { text: part }, quoted ? { quoted } : undefined)
     if (result?.key?.id) ids.push(result.key.id)
   }
+  recent.sent(jid, text)
   return ids
 }
 

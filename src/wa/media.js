@@ -60,6 +60,9 @@ export async function transcribe(file, mimetype) {
   if (buffer.length > 24 * 1024 * 1024) throw new Error('voice note is too long')
   const form = new FormData()
   form.append('model', process.env.WHISPER_MODEL || 'whisper-large-v3')
+  // Names the owner uses are heard right only when they are listed here.
+  form.append('prompt', process.env.WHISPER_PROMPT || 'Message to a personal assistant.')
+  form.append('temperature', '0')
   form.append('file', new Blob([buffer], { type: mimetype || 'audio/ogg' }), `audio.${extensionFor(mimetype)}`)
   const res = await fetch(GROQ_URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form })
   if (!res.ok) throw new Error(`transcription failed (${res.status})`)

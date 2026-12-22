@@ -4,7 +4,9 @@
 // belong in the visible chat. Indent multiline text to preserve boundaries.
 const inline = text => String(text ?? '').replace(/\s+/g, ' ').trim()
 
-export function prompt(messages, tasks) {
+export function prompt(messages, tasks, chat = []) {
+  // A result that shows under its task is not repeated here.
+  chat = chat.filter(line => !tasks.some(t => t.lastReply && line.endsWith(inline(t.lastReply))))
   const lines = ['[Sangi dispatcher]']
   for (const m of messages) {
     const tags = [
@@ -19,6 +21,7 @@ export function prompt(messages, tasks) {
       lines.push(`   Quoted${task}: ${inline(m.quote.text) || m.quote.kind}`)
     }
   }
+  if (chat.length) lines.push('', 'Chat since your last decision', ...chat.map(line => `   ${line}`))
   if (tasks.length) lines.push('', 'Recent tasks')
   for (const t of tasks) {
     lines.push(`#${t.id} ${inline(t.title)}${t.active ? ' (running)' : ''}`)

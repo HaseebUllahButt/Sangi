@@ -11,6 +11,7 @@ import { sendText, markRead, presence } from './wa/send.js'
 import { queueMedia } from './wa/outbox.js'
 import * as youtube from './youtube.js'
 import { scoped } from './log.js'
+import { addons } from './addons.js'
 
 const log = scoped('guest')
 const chats = new Map()
@@ -29,7 +30,11 @@ const definitions = [
   ['read_file', 'Read a text, Word or PDF file uploaded by this person. Use the file ID from the upload list.', { file_id: { type: 'string' } }, ['file_id']],
   ['create_file', 'Create and send a PDF or text file from supplied text.', { filename: { type: 'string' }, format: { type: 'string', enum: ['pdf', 'txt', 'csv', 'md'] }, content: { type: 'string' } }, ['filename', 'format', 'content']],
   ['send_file', 'Send back a file belonging to this chat by its file ID.', { file_id: { type: 'string' } }, ['file_id']],
-].map(([name, description, properties, required]) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } }))
+]
+
+const extras = await addons()
+const toolList = [...definitions, ...extras.flatMap(a => a.tools || [])]
+  .map(([name, description, properties, required]) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } }))
 
 function conversation(number) {
   if (!chats.has(number)) chats.set(number, { history: [], files: new Map(), tail: Promise.resolve(), queued: 0 })
@@ -87,7 +92,21 @@ async function makePdf(path, body) {
   })
 }
 
+// For add-ons: `save(path)` writes a new file, then this guest gets it.
+async function sendNew(chat, msg, folder, label, save) {
+  const dir = join(DIRS.downloads, `guest-${msg.number}`, folder)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const name = basename(String(label || 'file')).replace(/[^a-zA-Z0-9 ._-]/g, '_').slice(0, 120) || 'file'
+  const path = join(dir, `${randomBytes(8).toString('hex')}-${name}`)
+  await save(path)
+  const file = await register(chat, path, name)
+  const sent = await queueMedia(msg.chat, path, name)
+  return { file, ...sent, ...(sent.queued ? { instruction: 'Tell the person it is queued and not yet sent.' } : {}) }
+}
+
 async function executeTool(chat, msg, name, args) {
+  const extra = extras.find(a => a.tools?.some(([tool]) => tool === name))
+  if (extra) return extra.run(name, args, msg, { file: (folder, label, save) => sendNew(chat, msg, folder, label, save) })
   if (name === 'web_search' || name === 'song_search') {
     const url = new URL('./guest-web.js', import.meta.url)
     const version = (await stat(url)).mtimeMs
@@ -132,7 +151,7 @@ async function completion(messages, { vision = false } = {}) {
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: vision ? 'qwen/qwen3.8-27b' : 'openai/gpt-oss-20b', messages, tools: definitions, tool_choice: 'auto', max_completion_tokens: 2048, ...(vision ? {} : { reasoning_effort: 'low' }) }),
+    body: JSON.stringify({ model: vision ? 'qwen/qwen3.8-27b' : 'openai/gpt-oss-20b', messages, tools: toolList, tool_choice: 'auto', max_completion_tokens: 2048, ...(vision ? {} : { reasoning_effort: 'low' }) }),
     signal: AbortSignal.timeout(60000),
   })
   if (!res.ok) throw new Error(`chat service returned ${res.status}`)
@@ -179,6 +198,7 @@ async function run(msg) {
   try {
     await markRead(msg.key)
     await presence(msg.chat, 'composing')
+    for (const a of extras) if (await a.handle?.(msg)) return
     if (!['text', 'voice', 'document', 'image'].includes(msg.kind)) {
       await sendText(msg.chat, 'Please send a text, voice note, image, PDF, Word document or text file.')
       return

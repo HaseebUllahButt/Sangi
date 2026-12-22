@@ -1,9 +1,12 @@
-import { readFile, writeFile, mkdir, unlink, readdir, stat } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, unlink, readdir, stat, rename } from 'node:fs/promises'
+import { randomBytes, createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { DIRS, LIMITS, TIMING } from '../config.js'
 import { sendMsg, sendText } from './send.js'
 import { mimeFor } from './mime.js'
 import { log } from '../log.js'
+import * as recent from '../recent.js'
+import * as songs from '../songs.js'
 
 // Media is written to a durable record before it is sent, so a file is never
 // lost to a dropped connection — it is retried until it lands or expires.
@@ -13,44 +16,33 @@ async function readStable(path) {
   for (let i = 0; i < 20; i++) {
     const info = await stat(path).catch(() => null)
     if (!info) return null
-    if (info.size > 0 && info.size === previous) break
+    if (info.size > LIMITS.maxFile) return null
+    if (info.size === previous) return readFile(path)
     previous = info.size
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
-  return readFile(path)
+  return null
 }
 
 async function trySend(rec) {
-  const buffer = await readStable(rec.path)
+  const buffer = await readFile(rec.path).catch(() => null)
   if (!buffer) return false
-  const isImage = rec.mt.startsWith('image/')
+  const isImage = ['image/jpeg', 'image/png', 'image/webp'].includes(rec.mt)
   // Send the original bytes. Re-encoding every image to PNG (as this used to)
   // inflated JPEGs, dropped GIF animation and cost a sharp pass per send.
-  let content = isImage && buffer.length <= LIMITS.maxImage
+  const content = isImage && buffer.length <= LIMITS.maxImage
     ? { image: buffer }
     : { document: buffer, fileName: rec.name, mimetype: rec.mt }
+  if (rec.caption) content.caption = rec.caption
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      await sendMsg(rec.jid, content)
+      await sendMsg(rec.jid, content, { messageId: rec.messageId })
       log('sent', rec.name, '->', rec.jid)
+      recent.sent(rec.jid, `[Sent the file ${rec.name}]`)
+      await songs.delivered(rec)
       return true
     } catch (err) {
       log('send attempt', attempt, 'failed for', rec.name, ':', err.message)
-      if (isImage && content.image && attempt === 1) {
-        // Some image formats WhatsApp refuses. Re-encode to PNG once, then fall
-        // back to a plain document so the file still arrives.
-        try {
-          const sharp = (await import('sharp')).default
-          const png = await sharp(buffer).png().toBuffer()
-          content = png.length <= LIMITS.maxImage
-            ? { image: png }
-            : { document: png, fileName: rec.name, mimetype: 'image/png' }
-        } catch (e) {
-          log('image re-encode failed for', rec.name, ':', e.message)
-          content = { document: buffer, fileName: rec.name, mimetype: rec.mt }
-        }
-        continue
-      }
       await new Promise((resolve) => setTimeout(resolve, attempt * 2000))
     }
   }
@@ -62,20 +54,35 @@ async function trySend(rec) {
 const sending = new Set()
 
 // Returns { ok, queued, reason } so the caller can tell the truth about it.
-export async function queueMedia(jid, path, name) {
+async function removeRecord(recPath, rec) {
+  // Remove record first: a crash between removals may leave an orphaned blob,
+  // but must not resend an already delivered message.
+  await unlink(recPath).catch(() => {})
+  if (rec.snapshot) await unlink(rec.path).catch(() => {})
+}
+
+export async function queueMedia(jid, path, name, { expectedHash, caption = '' } = {}) {
   const info = await stat(path).catch(() => null)
   if (!info?.isFile()) return { ok: false, reason: `${name} does not exist` }
-  if (info.size > LIMITS.maxFile) {
-    return { ok: false, reason: `${name} is too big to send (${Math.round(info.size / 1024 / 1024)} MB)` }
+  if (info.size > LIMITS.maxFile) return { ok: false, reason: `${name} is too big to send` }
+  const bytes = await readStable(path)
+  if (!bytes || bytes.length > LIMITS.maxFile) return { ok: false, reason: 'file unavailable or too large' }
+  if (expectedHash && createHash('sha256').update(bytes).digest('hex') !== expectedHash) {
+    return { ok: false, reason: 'file changed since approval; ask again' }
   }
-  await mkdir(DIRS.outbox, { recursive: true })
-  const rec = { jid, path, name, mt: mimeFor(name), size: info.size, createdAt: Date.now() }
-  const recPath = join(DIRS.outbox, `out-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`)
+  await mkdir(DIRS.outbox, { recursive: true, mode: 0o700 })
+  const messageId = randomBytes(16).toString('hex').toUpperCase()
+  const recPath = join(DIRS.outbox, `out-${messageId}.json`)
+  const snapshot = join(DIRS.outbox, `out-${messageId}.bin`)
+  const rec = { jid, path: snapshot, source: path, name, caption, mt: mimeFor(name), size: bytes.length, createdAt: Date.now(), messageId, snapshot: true }
   sending.add(recPath)
   try {
-    await writeFile(recPath, JSON.stringify(rec))
+    // Copy bytes before queueing; retrying cannot send a changed/deleted file.
+    await writeFile(snapshot, bytes, { mode: 0o600, flag: 'wx' })
+    await writeFile(recPath + '.tmp', JSON.stringify(rec), { mode: 0o600 })
+    await rename(recPath + '.tmp', recPath)
     if (await trySend(rec)) {
-      await unlink(recPath).catch(() => {})
+      await removeRecord(recPath, rec)
       return { ok: true }
     }
   } finally {
@@ -102,14 +109,14 @@ export async function flush() {
       if (sending.has(path)) continue
       try {
         const rec = JSON.parse(await readFile(path, 'utf8'))
-        if (await trySend(rec)) {
-          await unlink(path).catch(() => {})
-        } else if (Date.now() - (rec.createdAt || 0) > TIMING.outboxMaxAgeMs) {
+        if (!rec.messageId || !rec.snapshot || Date.now() - (rec.createdAt || 0) > TIMING.outboxMaxAgeMs) {
           // A file WhatsApp keeps rejecting would retry forever and still never
           // be reported. Give up loudly instead.
-          await unlink(path).catch(() => {})
+          await removeRecord(path, rec)
           log('outbox gave up on:', rec.name)
-          await sendText(rec.jid, `Couldn't send ${rec.name}, gave up after repeated attempts.`).catch(() => {})
+          await sendText(rec.jid, `Couldn't confirm delivery of ${rec.name}; please request it again if needed.`).catch(() => {})
+        } else if (await trySend(rec)) {
+          await removeRecord(path, rec)
         }
       } catch (err) {
         log('outbox flush failed:', name, err.message)

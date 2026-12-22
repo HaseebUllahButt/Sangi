@@ -6,7 +6,6 @@ import { mkdir } from 'node:fs/promises'
 import { DIRS, TIMING } from '../config.js'
 import { log } from '../log.js'
 import { setSocket } from './context.js'
-import { normalize, isBroadcast, userPart } from './jid.js'
 import * as identity from './identity.js'
 import * as contacts from './contacts.js'
 import * as outbox from './outbox.js'
@@ -31,16 +30,6 @@ function scheduleReconnect(reason) {
     reconnectTimer = null
     connect().catch((err) => scheduleReconnect(`start failed: ${err.message}`))
   }, delay)
-}
-
-// Our own other devices (the owner's phone) stream sync traffic we cannot
-// decrypt after a re-pair. Each failure asks for another copy, forever. Skip it.
-function shouldIgnoreJid(jid) {
-  const value = normalize(jid)
-  if (!value) return false
-  if (isBroadcast(value)) return true
-  const parts = identity.ownUserParts()
-  return parts.size > 0 && parts.has(userPart(value))
 }
 
 export async function start(next) {
@@ -77,7 +66,9 @@ async function connect() {
     markOnlineOnConnect: true,
     syncFullHistory: false,
     browser: ['Mac OS', 'Chrome', '14.4.1'],
-    shouldIgnoreJid,
+    // Let Baileys acknowledge status updates and process linked-device keys.
+    // Its ignore hook sends a negative acknowledgment for skipped messages.
+    shouldIgnoreJid: () => false,
     maxMsgRetryCount: 2,
     retryRequestDelayMs: 250,
     defaultQueryTimeoutMs: 90_000,
@@ -103,13 +94,14 @@ async function connect() {
 
   if (!state.creds.registered) requestPairingCode(sock)
 
+  let openedAt
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect, qr } = update
     if (qr && !state.creds.registered) showQr(qr).catch((err) => log('QR failed:', err.message))
 
     if (connection === 'open') {
       identity.adoptSocketUser(sock.user)
-      attempt = 0
+      openedAt = performance.now()
       log('connected to WhatsApp as', sock.user?.id)
       rememberVersion(version).catch((err) => log('could not save WhatsApp version:', err.message))
       stayOnline(sock)
@@ -118,6 +110,11 @@ async function connect() {
     }
 
     if (connection === 'close') {
+      clearInterval(onlineTimer)
+      setSocket(null)
+      // A socket can open and fail again within seconds. Back off until it
+      // stays open for at least one full reconnect interval.
+      if (openedAt !== undefined && performance.now() - openedAt >= TIMING.reconnectMaxMs) attempt = 0
       const code = lastDisconnect?.error?.output?.statusCode
       if (code === DisconnectReason.loggedOut) {
         log('logged out, not reconnecting. Delete creds/ and pair again.')

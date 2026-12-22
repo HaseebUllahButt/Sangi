@@ -1,7 +1,7 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { HELM, DIRS } from './config.js'
+import { HELM, DIRS, REFUSED_WAITS_MS } from './config.js'
 import { state, save, newId } from './state.js'
 import * as helm from './helm.js'
 import { scoped } from './log.js'
@@ -86,7 +86,8 @@ async function withMemory(thread, text) {
   // The dispatcher already has its standing instructions. Never echo
   // the entire file into the visible conversation after a rules update.
   if (thread.dispatcher && thread.primed) return text
-  const rules = await read('AGENTS.md')
+  const own = await read('PRIVATE.md')
+  const rules = [await read('AGENTS.md'), own].filter(Boolean).join('\n\n')
   const hash = createHash('sha1').update(rules).digest('hex')
   if (!thread.primed) {
     thread.primed = true
@@ -94,7 +95,9 @@ async function withMemory(thread, text) {
     await save()
     const notes = await read('MEMORY.md')
     if (!notes && thread.dispatcher) return text
-    return `${text}\n\n[Your memory notes (MEMORY.md), for this whole chat]\n${notes || '(empty)'}`
+    // Codex reads AGENTS.md by itself. The owner's private rules need a way in.
+    const extra = own && !thread.dispatcher ? `\n\n[Your private rules (PRIVATE.md), for this whole chat]\n${own}` : ''
+    return `${text}\n\n[Your memory notes (MEMORY.md), for this whole chat]\n${notes || '(empty)'}${extra}`
   }
   if (thread.rules === hash || !rules) return text
   thread.rules = hash
@@ -102,17 +105,51 @@ async function withMemory(thread, text) {
   return `${text}\n\n[Your rules (AGENTS.md) changed. These are the new rules. Follow them from now on]\n${rules}`
 }
 
+const BUSY = /overloaded|retry later/i
+
 // Only serialize delivery to the same worker. An update can reach the agent
 // while it works. One watcher follows the latest input and sends one result.
 export function conversation(thread, signal, onPending) {
-  let id, since, watch, deadline
+  let id, since, watch, deadline, last, tries = 0
   const told = new Set()
   const stop = () => {
     if (id) helm.interrupt(id).catch(err => log('interrupt failed:', err.message))
   }
   signal.addEventListener('abort', stop, { once: true })
+
+  // The AI service turns messages away when it is busy. The agent never saw
+  // such a message, so the same text and files go out again after a wait.
+  const refused = (state, error) => state && BUSY.test(error || '') && tries < REFUSED_WAITS_MS.length
+  async function pause() {
+    const ms = REFUSED_WAITS_MS[tries++]
+    log(`the AI service is busy, trying again in ${ms / 1000} sec`)
+    await new Promise(resolve => setTimeout(resolve, ms))
+    signal.throwIfAborted()
+  }
+  async function deliver(message) {
+    last = message
+    for (;;) {
+      try {
+        // On disk before the send, so a restart can find the answer again.
+        const messageId = helm.newMessageId()
+        if (state.tasks.includes(thread)) {
+          thread.open = { message: messageId, since, at: Date.now(), ids: message.ids }
+          await save()
+        }
+        const sent = await helm.send(id, message.text, message.attachments, message.delivery, messageId)
+        if (signal.aborted) stop()
+        watch = helm.watchTurn(id, sent, since)
+        deadline = Date.now() + HELM.turnTimeoutMs
+        return
+      } catch (err) {
+        if (!refused(true, err.message)) throw err
+        await pause()
+      }
+    }
+  }
+
   return {
-    async send(text, attachments = []) {
+    async send(text, attachments = [], ids = []) {
       if (!id) {
         const opened = await open(thread, signal)
         id = opened.id
@@ -120,16 +157,26 @@ export function conversation(thread, signal, onPending) {
       }
       text = await withMemory(thread, text)
       signal.throwIfAborted()
-      const message = await helm.send(id, text, attachments, watch ? 'steer' : 'auto')
-      if (signal.aborted) stop()
-      watch = helm.watchTurn(id, message, since)
+      // A correction must not replace an order that was refused a moment ago.
+      const before = watch && await watch.poll(() => false).catch(() => null)
+      signal.throwIfAborted()
+      if (before?.refused && BUSY.test(before.error || '')) {
+        await deliver({ text: `${last.text}\n\n${text}`, attachments: [...last.attachments, ...attachments], delivery: last.delivery, ids: [...last.ids, ...ids] })
+      } else await deliver({ text, attachments, delivery: watch ? 'steer' : 'auto', ids })
+    },
+    // After a restart: follow the message that the agent already has.
+    resume() {
+      id = thread.sessionId
+      since = thread.open.since
+      last = { text: '', attachments: [], delivery: 'auto', ids: [] }
+      watch = helm.watchTurn(id, thread.open.message, since)
       deadline = Date.now() + HELM.turnTimeoutMs
     },
-    async result() {
+    async result(onNote) {
       for (;;) {
         signal.throwIfAborted()
         const current = watch
-        const r = await current.poll()
+        const r = await current.poll(() => !signal.aborted && current === watch)
         signal.throwIfAborted()
         if (current !== watch) continue
         for (const p of r.pending || []) {
@@ -137,14 +184,27 @@ export function conversation(thread, signal, onPending) {
           told.add(p.requestId)
           await onPending({ sessionId: id, ...p })
         }
-        if (['done', 'failed', 'stopped'].includes(r.state)) return r
+        if (r.state === 'failed' && refused(r.refused, r.error)) {
+          await pause()
+          // A correction can take the order along during the wait.
+          if (current === watch) await deliver(last)
+          continue
+        }
+        if (['done', 'failed', 'stopped'].includes(r.state)) {
+          tries = 0
+          return r
+        }
+        if (r.note) onNote?.(r.note)
+        // Long jobs can span several timeout windows. Only actual
+        // work extends the deadline, never polling or account limit updates.
+        if (!thread.dispatcher && r.progress) deadline = Date.now() + HELM.turnTimeoutMs
         if (Date.now() > deadline) {
-          stop()
           throw new Error('it ran too long and was stopped')
         }
         await new Promise(resolve => setTimeout(resolve, HELM.pollMs))
       }
     },
+    helpers: async () => thread.sessionId ? helm.helpers(thread.sessionId) : [],
     close() { signal.removeEventListener('abort', stop) },
   }
 }
