@@ -13,7 +13,7 @@ The owner asks for songs here and then wants more like them. `songs.md` is the l
 
 ## Send
 
-- "1 and 3", "all" or "send them" after a list: send those songs with `../scripts/sangi.js mp3 <link>`, one by one. Then answer in one short line.
+- "1 and 3", "all" or "send them" after a list: send those songs with `../scripts/sangi.js song "<song> - <artist>"` (or `mp3 <link>`), one by one. Then answer in one short line.
 - For a song by name, prefer the official audio or the artist's "Topic" upload. Avoid covers, live and sped-up versions unless asked.
 
 ## Learn

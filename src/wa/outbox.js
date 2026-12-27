@@ -38,7 +38,7 @@ async function trySend(rec) {
     try {
       await sendMsg(rec.jid, content, { messageId: rec.messageId })
       log('sent', rec.name, '->', rec.jid)
-      recent.sent(rec.jid, `[Sent the file ${rec.name}]`)
+      recent.sent(rec.jid, rec.caption ? `[Sent the file ${rec.name}: ${rec.caption}]` : `[Sent the file ${rec.name}]`)
       await songs.delivered(rec)
       return true
     } catch (err) {
@@ -61,7 +61,7 @@ async function removeRecord(recPath, rec) {
   if (rec.snapshot) await unlink(rec.path).catch(() => {})
 }
 
-export async function queueMedia(jid, path, name, { expectedHash, caption = '' } = {}) {
+export async function queueMedia(jid, path, name, { expectedHash, caption = '', onQueued } = {}) {
   const info = await stat(path).catch(() => null)
   if (!info?.isFile()) return { ok: false, reason: `${name} does not exist` }
   if (info.size > LIMITS.maxFile) return { ok: false, reason: `${name} is too big to send` }
@@ -81,6 +81,7 @@ export async function queueMedia(jid, path, name, { expectedHash, caption = '' }
     await writeFile(snapshot, bytes, { mode: 0o600, flag: 'wx' })
     await writeFile(recPath + '.tmp', JSON.stringify(rec), { mode: 0o600 })
     await rename(recPath + '.tmp', recPath)
+    await onQueued?.(messageId)
     if (await trySend(rec)) {
       await removeRecord(recPath, rec)
       return { ok: true }

@@ -15,6 +15,7 @@ const EMPTY = () => ({
   received: {},    // bounded WhatsApp message ids for restart deduplication
   ownerInbox: {},  // owner messages that no agent has yet, see journal.js
   unsent: [],      // answers that wait for WhatsApp, see replies.js
+  pendingCheck: null, // { messageId, taskId, title, after, at } for picture check replies
   settings: { approveSends: true, approvalAuthority: 'owner' },
   whatsappVersion: null,
   nextId: 1,

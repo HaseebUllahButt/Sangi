@@ -47,7 +47,7 @@ export async function sendText(jid, text, quoted) {
   if (!String(text || '').trim()) return
   const ids = []
   for (const part of chunk(text)) {
-    const result = await sendMsg(jid, { text: part }, quoted ? { quoted } : undefined)
+    const result = await sendMsg(jid, { text: part, linkPreview: null }, quoted ? { quoted } : undefined)
     if (result?.key?.id) ids.push(result.key.id)
   }
   recent.sent(jid, text)

@@ -9,7 +9,7 @@ import { STOP_WORDS } from '../src/outgoing.js'
 import { failureText } from '../src/chat.js'
 import { parse, addressesBot } from '../src/wa/incoming.js'
 import * as identity from '../src/wa/identity.js'
-import { audioRequest } from '../src/youtube.js'
+import { audioRequest, pickSong } from '../src/youtube.js'
 
 test('local times are read in the owner time zone', () => {
   // 17:00 in Karachi is 12:00 UTC.
@@ -100,6 +100,7 @@ test('group messages need a mention, a reply, or the bot name', () => {
   const dm = parse({ key: { remoteJid: `${FRIEND}@s.whatsapp.net`, id: '4' }, message: { conversation: 'yo' }, messageTimestamp: 1 })
   assert.equal(addressesBot(dm, 'Sangi'), true)
   assert.equal(parse({ key: { remoteJid: group, id: '5' }, message: { reactionMessage: {} } }), null)
+  assert.equal(parse({ key: { remoteJid: `${FRIEND}@s.whatsapp.net`, id: '6' }, message: { secretEncryptedMessage: {} } }), null)
 })
 
 test('only a bare YouTube link (plus words like mp3) is an MP3 request', () => {
@@ -110,6 +111,27 @@ test('only a bare YouTube link (plus words like mp3) is an MP3 request', () => {
   assert.equal(audioRequest('summarize this https://youtu.be/dQw4w9WgXcQ'), null)
   assert.equal(audioRequest('https://example.com/watch?v=dQw4w9WgXcQ'), null)
   assert.equal(audioRequest('hello'), null)
+})
+
+test('pickSong prefers official and Topic uploads over lyric reuploads', () => {
+  const lane = pickSong([
+    { title: 'Departure Lane - Talha Anjum & Umair | Lyrics', channel: 'ta editor', url: 'https://www.youtube.com/watch?v=08JfwsySUuo' },
+    { title: 'Departure Lane', channel: 'Talha Anjum', url: 'https://www.youtube.com/watch?v=UG6ziVK5ykY' },
+  ], 'Talha Anjum Departure Lane')
+  assert.equal(lane.url, 'https://www.youtube.com/watch?v=UG6ziVK5ykY')
+
+  const strokes = pickSong([
+    { title: 'The Strokes - You Only Live Once (Official HD Video)', channel: 'The Strokes', url: 'https://www.youtube.com/watch?v=pT68FS3YbQ4' },
+    { title: "The Strokes - I'll try anything once - Lyrics", channel: 'Forgetthenight', url: 'https://www.youtube.com/watch?v=zxZ-ChZjgXo' },
+    { title: `The Strokes - I'll Try Anything Once ("You Only Live Once" demo)`, channel: 'The Strokes', url: 'https://www.youtube.com/watch?v=pjmaj-wtAPs' },
+  ], "I'll try anything once the strokes")
+  assert.equal(strokes.url, 'https://www.youtube.com/watch?v=pjmaj-wtAPs')
+
+  const topic = pickSong([
+    { title: 'Song (Live)', channel: 'Fan Channel', url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa' },
+    { title: 'Song', channel: 'Artist - Topic', url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb' },
+  ], 'Song Artist')
+  assert.equal(topic.url, 'https://www.youtube.com/watch?v=bbbbbbbbbbb')
 })
 
 test('a file still uploading is not sent again by the retry loop', async () => {

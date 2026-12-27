@@ -16,10 +16,17 @@ writeFileSync(fakeYtdlp, `#!/usr/bin/env node
 const fs = require('node:fs'), path = require('node:path')
 const a = process.argv.slice(2)
 if (a.includes('-U')) process.exit(0)
-if (a[a.indexOf('--audio-format') + 1] !== 'best' || a[a.indexOf('-f') + 1] !== 'bestaudio/best') { console.error('wrong audio format'); process.exit(1) }
 const url = a.at(-1)
 const proxy = a.includes('--proxy') ? a[a.indexOf('--proxy') + 1] : ''
-if (/GEOBLOCKx/.test(url) && !/@127\.0\.0\.1:9$/.test(proxy)) { console.error('ERROR: [youtube] GEOBLOCKx: The uploader has not made this video available in your country'); process.exit(1) }
+const client = a.includes('--extractor-args') ? a[a.indexOf('--extractor-args') + 1] : ''
+const fmt = a[a.indexOf('-f') + 1]
+if (a[a.indexOf('--audio-format') + 1] !== 'best') { console.error('wrong audio format'); process.exit(1) }
+if (!proxy && fmt !== 'bestaudio/best') { console.error('wrong audio format'); process.exit(1) }
+if (/GEOBLOCKx/.test(url)) {
+  if (!proxy.startsWith('socks5h://') || !/@127\\.0\\.0\\.1:9$/.test(proxy)) { console.error('ERROR: [youtube] GEOBLOCKx: The uploader has not made this video available in your country'); process.exit(1) }
+  if (client !== 'youtube:player_client=web_embedded') { console.error('ERROR: [youtube] GEOBLOCKx: Sign in to confirm you’re not a bot'); process.exit(1) }
+  if (fmt !== 'bestaudio/18/93/94/95/best') { console.error('wrong fallback format'); process.exit(1) }
+}
 if (/PRIVATEVIDx/.test(url)) { console.error('ERROR: [youtube] PRIVATEVIDx: Private video. Sign in if you have access'); process.exit(1) }
 const out = a[a.indexOf('-o') + 1]
 fs.writeFileSync(path.join(path.dirname(out), 'Test Song.opus'), 'fake audio')
@@ -212,9 +219,10 @@ test('a Helm approval question reaches WhatsApp and "yes" answers it', async () 
   await send(textMsg({ from: OWNER, text: 'clean the build' }))
   await until(() => textsTo(dm(OWNER)).some((t) => t.includes('Run rm -rf build')))
   assert.equal(sock.presence.at(-1).state, 'paused')
+  const beforeYes = sock.presence.length
   await send(textMsg({ from: OWNER, text: 'yes' }))
-  assert.equal(sock.presence.at(-1).state, 'composing')
   await until(() => textsTo(dm(OWNER)).includes('Cleaned the build folder.'))
+  assert.ok(sock.presence.slice(beforeYes).some((p) => p.state === 'composing'))
   assert.equal(sock.presence.at(-1).state, 'paused')
   assert.deepEqual(helm.answered, { id: 's2', requestId: 'r1', decision: { option: 'allow' } })
 })
@@ -418,6 +426,39 @@ test('a video blocked in this country comes through the other proxy', async () =
   const before = sock.sent.filter((s) => s.document).length
   await send(textMsg({ from: OWNER, text: 'https://youtu.be/GEOBLOCKx01' }))
   await until(() => sock.sent.filter((s) => s.document).length > before)
+})
+
+test('a dispatched song job sends audio directly without starting a worker', async () => {
+  const beforeSent = sock.sent.filter((s) => s.document).length
+  const beforeWorker = delivered().length
+  const prevRoute = route
+  route = () => ({ jobs: [{ ids: [1], song: 'https://youtu.be/dQw4w9WgXcQ' }] })
+  try {
+    await send(textMsg({ from: OWNER, id: 'song-job', text: 'send that song' }))
+    await until(() => sock.sent.filter((s) => s.document).length > beforeSent)
+    await until(() => reactions('song-job').includes('✅'))
+    assert.equal(delivered().length, beforeWorker, 'no worker ran for the song')
+  } finally {
+    route = prevRoute
+  }
+})
+
+test('a picture check keeps its pending request for the reply turn', async () => {
+  const pic = join(mkdtempSync(join(tmpdir(), 'sangi-pic-')), 'puzzle.png')
+  await writeFile(pic, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  const out = await tools.run('file', { path: pic, caption: 'Site picture check. What are the six characters?', after: 'Check assignment due dates' })
+  assert.match(out, /Sent puzzle\.png/)
+  const prevRoute = route
+  route = () => ({ jobs: [{ ids: [1], title: 'Continue picture check' }] })
+  plan = async () => ({ items: [['text', 'Assignment due Friday']] })
+  try {
+    await send(textMsg({ from: OWNER, id: 'pic-reply', text: 're3LjB' }))
+    await until(() => textsTo(dm(OWNER)).includes('Assignment due Friday'))
+    assert.match(routed().at(-1), /Pending picture check[\s\S]*Continue: Check assignment due dates/)
+    assert.match(delivered().at(-1).p.data, /\[Pending request to continue after the picture check: Check assignment due dates\]/)
+  } finally {
+    route = prevRoute
+  }
 })
 
 test('changed rules reach the worker once without appearing in the dispatcher chat', async () => {

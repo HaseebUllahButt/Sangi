@@ -4,7 +4,7 @@
 // belong in the visible chat. Indent multiline text to preserve boundaries.
 const inline = text => String(text ?? '').replace(/\s+/g, ' ').trim()
 
-export function prompt(messages, tasks, chat = []) {
+export function prompt(messages, tasks, chat = [], pendingCheck = null) {
   // A result that shows under its task is not repeated here.
   chat = chat.filter(line => !tasks.some(t => t.lastReply && line.endsWith(inline(t.lastReply))))
   const lines = ['[Sangi dispatcher]']
@@ -21,6 +21,11 @@ export function prompt(messages, tasks, chat = []) {
       lines.push(`   Quoted${task}: ${inline(m.quote.text) || m.quote.kind}`)
     }
   }
+  if (pendingCheck) {
+    const label = pendingCheck.taskId ? `#${pendingCheck.taskId} ${inline(pendingCheck.title)}` : 'new job'
+    lines.push('', `Pending picture check (route a short answer/code to this task)`, `- ${label}`)
+    if (pendingCheck.after) lines.push(`   Continue: ${inline(pendingCheck.after)}`)
+  }
   if (chat.length) lines.push('', 'Chat since your last decision', ...chat.map(line => `   ${line}`))
   if (tasks.length) lines.push('', 'Recent tasks')
   for (const t of tasks) {
@@ -36,7 +41,11 @@ export function plan(text, count, tasks) {
   const used = new Set()
   for (const job of jobs) {
     if (!Array.isArray(job.ids) || !job.ids.length) throw Error('empty job')
-    if (job.task != null) {
+    if (job.song != null) {
+      if (typeof job.song !== 'string' || !job.song.trim()) throw Error('invalid song')
+      job.song = job.song.trim()
+      if (typeof job.title !== 'string' || !job.title.trim()) job.title = `Send ${job.song.slice(0, 40)}`
+    } else if (job.task != null) {
       const id = String(job.task)
       if (!tasks.some(t => t.id === id) || used.has(id)) throw Error('invalid task')
       used.add(id)

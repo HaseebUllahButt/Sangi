@@ -5,10 +5,11 @@ import { OWNER, LIMITS } from './config.js'
 import { state, save } from './state.js'
 import * as routines from './routines.js'
 import * as outgoing from './outgoing.js'
+import * as jobs from './jobs.js'
 import * as contacts from './wa/contacts.js'
 import { queueMedia } from './wa/outbox.js'
 import { chunk, sendText } from './wa/send.js'
-import { toMp3 } from './youtube.js'
+import { audioRequest, findSong, toMp3 } from './youtube.js'
 import { parseWhen, validRepeat, localText } from './time.js'
 import { guestNumbers } from './guest-access.js'
 
@@ -55,16 +56,25 @@ const handlers = {
     return 'Sent to the owner on WhatsApp.'
   },
 
-  // sangi file <path> [caption]
-  async file({ path, caption }) {
+  // sangi file <path> [caption] [--after <next step>]
+  async file({ path, caption, after }) {
     const real = await realpath(String(path || '')).catch(() => '')
     if (!real) return `No file at ${path}.`
     const info = await stat(real)
     if (!info.isFile()) return 'That is not a file.'
     // WhatsApp shows a caption with the file. A very long one needs its own message.
     const words = String(caption || '').trim()
+    const next = String(after || '').trim()
     if (words.length > 1000) await sendText(ownerChat(), words)
-    const result = await queueMedia(ownerChat(), real, basename(real), { caption: words.length > 1000 ? '' : words })
+    const isCheck = Boolean(next) || /picture check|captcha|characters in this picture|six characters/i.test(words)
+    const result = await queueMedia(ownerChat(), real, basename(real), {
+      caption: words.length > 1000 ? '' : words,
+      onQueued: isCheck ? async (messageId) => {
+        const running = jobs.soleActive()
+        state.pendingCheck = { messageId, taskId: running?.id || null, title: running?.title || '', after: next, at: Date.now() }
+        await save()
+      } : undefined,
+    })
     if (result.ok) direct = { at: Date.now(), text: words }
     return result.ok ? `Sent ${basename(real)} to the owner on WhatsApp. Do not repeat the path in your answer.` : `Not sent: ${result.reason}.`
   },
@@ -93,6 +103,16 @@ const handlers = {
     if (!/^https?:\/\//.test(String(url || ''))) throw new Error('give a YouTube link')
     const { file, name } = await toMp3(String(url))
     const result = await queueMedia(ownerChat(), file, name)
+    if (result.ok) direct = { at: Date.now(), text: name }
+    return result.ok ? `Sent ${name} to the owner on WhatsApp. Do not repeat the path in your answer.` : `Not sent: ${result.reason}.`
+  },
+
+  // sangi song <song name or youtube link>
+  async song({ query }) {
+    const target = audioRequest(query) || (await findSong(query)).url
+    const { file, name } = await toMp3(target)
+    const result = await queueMedia(ownerChat(), file, name)
+    if (result.ok) direct = { at: Date.now(), text: name }
     return result.ok ? `Sent ${name} to the owner on WhatsApp. Do not repeat the path in your answer.` : `Not sent: ${result.reason}.`
   },
 

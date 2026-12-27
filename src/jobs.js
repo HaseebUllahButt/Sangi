@@ -44,6 +44,11 @@ export function active() {
   })
 }
 
+export function soleActive() {
+  const list = [...running.values()].filter(j => !j.scheduled)
+  return list.length === 1 ? { id: list[0].task.id, title: list[0].task.title } : null
+}
+
 export function stop(id) {
   const jobs = id ? [running.get(id)].filter(Boolean) : [...running.values()]
   for (const job of jobs) {

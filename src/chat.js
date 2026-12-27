@@ -138,13 +138,27 @@ function link(task, ids) {
   while (references.size > 500) references.delete(references.keys().next().value)
 }
 
+function activeCheck() {
+  const p = state.pendingCheck
+  if (!p) return null
+  if (Date.now() - (p.at || 0) >= 2 * 60 * 60_000) {
+    state.pendingCheck = null
+    save().catch(err => log('cannot clear expired picture check:', err.message))
+    return null
+  }
+  return p
+}
+
 // Start downloads at intake. Routing uses captions and quote hints so a slow
 // file download cannot hold up an unrelated order.
 async function describe({ msg, body }, index) {
+  const check = activeCheck()
+  const heldCount = activeHeld().length
+  const quotedTask = msg.quoted && (references.get(msg.quoted.id) || (check?.messageId === msg.quoted.id ? check.taskId : undefined))
   return {
-    id: index + 1, held: index < held.length || undefined, kind: msg.kind, forwarded: msg.forwarded || undefined,
+    id: index + 1, held: index < heldCount || undefined, kind: msg.kind, forwarded: msg.forwarded || undefined,
     filename: msg.filename, text: msg.kind === 'voice' ? (await body).text : msg.text,
-    quote: msg.quoted ? { task: references.get(msg.quoted.id), kind: msg.quoted.kind, text: (msg.quoted.text || msg.quoted.filename || '').slice(0, 500) } : undefined,
+    quote: msg.quoted ? { task: quotedTask, kind: msg.quoted.kind, text: (msg.quoted.text || msg.quoted.filename || '').slice(0, 500) } : undefined,
   }
 }
 
@@ -161,7 +175,7 @@ const forget = items => journal.clear(journalIds(items)).catch(err => log('canno
 
 // `batch` holds every message of this decision. An order that came at the same
 // moment belongs to another task, so it is left out of the background.
-async function prepare(items, task, batch) {
+async function prepare(items, task, batch, pendingAfter = '') {
   const bodies = await Promise.all(items.map(i => i.body))
   const { attachments, notes } = await attachmentsFor(bodies.flatMap(b => b.files))
   const parts = bodies.map((body, n) => {
@@ -172,9 +186,10 @@ async function prepare(items, task, batch) {
   const chat = recent.lines({ skip: batch, since: task.contextAt })
   task.contextAt = Date.now()
   const background = chat.length ? ['', '[Recent WhatsApp chat, oldest first. Background only: it shows what "this", "it" or "more" means. Old orders in it are not new orders.]', ...chat] : []
+  const follow = pendingAfter ? [`[Pending request to continue after the picture check: ${pendingAfter}]`] : []
   const ids = journalIds(items)
   return {
-    text: [header('WhatsApp from the owner'), ...parts, ...notes, ...background].join('\n'),
+    text: [header('WhatsApp from the owner'), ...parts, ...follow, ...notes, ...background].join('\n'),
     attachments, ids, accepted: () => journal.clear(ids),
   }
 }
@@ -257,12 +272,12 @@ async function report(task, r, key, quoted) {
   else react(key, /[?؟]$/.test((r.text || tools.lastDirect().text).trim()) ? '❓' : '✅')
 }
 
-async function launch(task, items, batch) {
+async function launch(task, items, batch, pendingAfter = '') {
   const quoted = items.at(-1).msg.raw
   const key = reactionKey(items)
   const { live, options } = voice(tools.ownerChat(), task)
   link(task, items.map(item => item.msg.id))
-  const result = jobs.run(task, () => prepare(items, task, batch), forwardPending, options)
+  const result = jobs.run(task, () => prepare(items, task, batch, pendingAfter), forwardPending, options)
   if (!result) {
     // A correction joins an existing task. Its original message owns the result.
     react(key, '👍')
@@ -340,18 +355,31 @@ export async function recoverOwnerInbox(keys = Object.keys(state.ownerInbox)) {
 
 // ---- dispatch ---------------------------------------------------------------
 
+const HELD_MAX_AGE_MS = 60 * 60_000
 let held = []
+let heldAt = 0
 function holdForClarification(items) {
   const old = reactionKey(held)
   const next = reactionKey(items)
   held = items
+  heldAt = items.length ? Date.now() : 0
   if (old === next) return
   if (old) react(old, '')
   if (next) react(next, '❓')
 }
 
+function activeHeld() {
+  if (!held.length) return held
+  if (Date.now() - heldAt >= HELD_MAX_AGE_MS) {
+    const expired = journalIds(held)
+    holdForClarification([])
+    journal.clear(expired).catch(err => log('cannot save the journal:', err.message))
+  }
+  return held
+}
+
 async function dispatch(key, batch, signal) {
-  const items = [...held, ...batch]
+  const items = [...activeHeld(), ...batch]
   const chat = tools.ownerChat()
   const select = ids => items.filter((_, i) => ids.includes(i + 1))
   const thread = brain.dispatcher()
@@ -375,7 +403,7 @@ async function dispatch(key, batch, signal) {
       }
       const said = recent.lines({ skip: items.map(i => i.msg.id), since: thread.contextAt, max: 10 })
       items.forEach((item, i) => noteOwner(item, messages[i].text))
-      await router.send(prompt(messages, tasks, said), previews)
+      await router.send(prompt(messages, tasks, said, activeCheck()), previews)
       thread.contextAt = Date.now()
       for (let attempt = 0; ; attempt++) {
         const result = await router.result()
@@ -407,10 +435,24 @@ async function dispatch(key, batch, signal) {
     }
     jobs.markSeen(tasks)
     holdForClarification(select(route.hold))
+    const pending = activeCheck()
     const previous = new Map(state.tasks.map(t => [t.id, t]))
     for (const job of route.jobs) {
+      const picked = select(job.ids)
+      if (job.song) {
+        sendSong(picked.at(-1).msg, job.song, { clearIds: journalIds(picked) }).catch(err => log('song error:', err.message))
+        continue
+      }
+      const sameCheck = pending && pending.taskId && String(job.task) === String(pending.taskId)
+      const repliesToCheck = pending && picked.some(i => i.msg.quoted?.id === pending.messageId || /^[A-Za-z0-9]{4,10}$/.test(String(i.msg.text || '').trim()))
+      const checkJob = pending && (sameCheck || (job.task == null && (repliesToCheck || /picture|captcha|lms|continue|check/i.test(job.title || ''))))
+      const after = checkJob ? (pending.after || (job.task == null ? pending.title : '')) : ''
+      if (checkJob) {
+        state.pendingCheck = null
+        save().catch(err => log('cannot clear picture check:', err.message))
+      }
       const task = job.task == null ? jobs.newTask(job.title) : previous.get(String(job.task))
-      launch(task, select(job.ids), items.map(i => i.msg.id))
+      launch(task, picked, items.map(i => i.msg.id), after)
     }
     const casual = select(route.say).at(-1)?.msg
     if (casual?.kind === 'text' && !casual.forwarded) {
@@ -526,7 +568,8 @@ function statusText() {
   const s = inbox.status(KEY, OWNER)
   const lines = jobs.active()
   if (s.busy || s.waiting) lines.push('Reading your messages.')
-  if (held.length) lines.push(`Waiting for clarification on ${held.length} message(s).`)
+  const pendingHeld = activeHeld().length
+  if (pendingHeld) lines.push(`Waiting for clarification on ${pendingHeld} message(s).`)
   if (!lines.length) lines.push('Nothing running.')
   const later = state.routines.filter(r => r.active && r.kind === 'task').sort((a, b) => a.next - b.next)[0]
   if (later) lines.push(`Next: ${later.title}, ${localText(later.next)}.`)
@@ -539,21 +582,22 @@ function statusText() {
 // ---- YouTube to MP3 --------------------------------------------------------------
 
 // Runs beside the brain, so a download never blocks the chat.
-async function sendMp3(msg, url) {
+async function sendSong(msg, input, { clearIds = [journal.keyOf(msg)], note = false } = {}) {
   const chat = tools.ownerChat()
-  recent.note('owner', msg.text, msg.id)
+  if (note) recent.note('owner', msg.text, msg.id)
   await react(msg.key, '⏳')
   try {
+    const url = youtube.audioRequest(input) || (await youtube.findSong(input)).url
     const { file, name } = await youtube.toMp3(url)
     const result = await queueMedia(chat, file, name)
     await react(msg.key, result.ok ? '✅' : '')
     if (!result.ok) await sendText(chat, result.queued ? 'The audio is ready but WhatsApp did not take it yet. I keep trying.' : `Could not send the audio: ${result.reason}.`)
   } catch (err) {
-    log('mp3 failed:', url, err.message)
+    log('mp3 failed:', input, err.message)
     await react(msg.key, '')
     await reply(`No audio: ${err.message}.`)
   } finally {
-    await journal.clear([journal.keyOf(msg)])
+    await journal.clear(clearIds)
   }
 }
 
@@ -600,7 +644,7 @@ export async function handle(msg) {
     if (decided) return helmAsks.includes(decided.item) ? settleHelmAsk(decided, msg.chat) : settleApproval(decided)
 
     const s = inbox.status(KEY, OWNER)
-    const busy = s.busy || s.waiting || jobs.active().length || held.length
+    const busy = s.busy || s.waiting || jobs.active().length || activeHeld().length
     if (STATUS.test(msg.text) && (busy || /status/i.test(msg.text))) return sendText(tools.ownerChat(), statusText())
     const target = /^stop\s+#?(\d+)$/i.exec(msg.text)
     if (target || (busy && outgoing.STOP_WORDS.test(msg.text))) return sendText(tools.ownerChat(), await stop(target?.[1]))
@@ -615,7 +659,7 @@ export async function handle(msg) {
 function accept(msg) {
   const link = !msg.forwarded && msg.kind === 'text' && youtube.audioRequest(msg.text)
   if (link) {
-    sendMp3(msg, link).catch(err => log('mp3 error:', err.message))
+    sendSong(msg, link, { note: true }).catch(err => log('mp3 error:', err.message))
     return
   }
   const body = content(msg, 'owner').catch(() => ({ text: '[Could not read this message.]', files: [] }))

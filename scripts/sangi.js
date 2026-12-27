@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url'
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const USAGE = `usage:
   sangi notify <text>                         message the owner now
-  sangi file <path> [caption]                 send a file to the owner
+  sangi file <path> [caption] [--after <next>] send a file to the owner
   sangi send-file <number> <path>             send a file to someone
   sangi mp3 <youtube link>                    send that video's audio as MP3
+  sangi song <song name or youtube link>      find and send that song's audio
   sangi access list                           list guest numbers
   sangi remind <when> [opts] <text>           send this text at that time
   sangi task <when> [opts] <instruction>      do this at that time, send the result
@@ -28,7 +29,7 @@ function parse(argv) {
   const words = []
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--repeat' || a === '--to' || a === '--title') { flags[a.slice(2)] = argv[++i]; continue }
+    if (a === '--repeat' || a === '--to' || a === '--title' || a === '--after') { flags[a.slice(2)] = argv[++i]; continue }
     if (a === '--more') { (flags.more ||= []).push(argv[++i]); continue }
     words.push(a)
   }
@@ -42,13 +43,14 @@ let name = command
 let args
 switch (command) {
   case 'notify': args = { text: words.join(' ') }; break
-  case 'file': args = { path: words[0] ? resolve(words[0]) : '', caption: words.slice(1).join(' ') }; break
+  case 'file': args = { path: words[0] ? resolve(words[0]) : '', caption: words.slice(1).join(' '), after: flags.after }; break
   case 'send-file': args = { to: words[0], path: words[1] ? resolve(words[1]) : '' }; break
   case 'remind': case 'task':
     name = 'schedule'
     args = { kind: command === 'task' ? 'task' : 'reminder', when: words[0], text: words.slice(1).join(' '), repeat: flags.repeat, to: flags.to, title: flags.title }
     break
   case 'mp3': args = { url: words[0] }; break
+  case 'song': args = { query: words.join(' ') }; break
   case 'access': args = { action: words[0], number: words[1] }; break
   case 'routines': args = {}; break
   case 'routine': args = { id: words[0], action: words[1] }; break

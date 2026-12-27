@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DIRS, LIMITS, YTDLP } from './config.js'
+import { searchYoutube } from './guest-web.js'
 import { scoped } from './log.js'
 
 // YouTube link in, best available audio out, without re-encoding.
@@ -24,7 +25,9 @@ export function audioRequest(text) {
 
 const GEO = /not (made this video )?available in your country|geo.?restrict|blocked it in your country/i
 const BOT = /not a bot|sign in to confirm/i
+const EMBED_BLOCKED = /embed|other websites|playback on other|video unavailable|not available/i
 const FINAL = /private video|confirm your age|age.restricted|unavailable|removed|does not exist|is live|premiere/i
+const GEO_FORMAT = 'bestaudio/18/93/94/95/best'
 
 function ytdlp(args, timeoutMs) {
   return new Promise((resolve) => {
@@ -48,24 +51,26 @@ function reason(stderr) {
   return last.replace(/^.*ERROR:\s*(\[[^\]]*\]\s*)?(\S+:\s*)?/, '').slice(0, 160)
 }
 
-async function download(url, folder, proxy = YTDLP.proxy) {
+async function download(url, folder, proxy = YTDLP.proxy, { format = 'bestaudio/best', playerClient = '' } = {}) {
   const args = [
     '--js-runtimes', `node:${process.execPath}`,
     '--no-playlist', '--no-progress', '--no-warnings',
     '--match-filter', '!is_live',
-    '-f', 'bestaudio/best', '-x', '--audio-format', 'best',
+    '-f', format, '-x', '--audio-format', 'best',
     '--embed-metadata', '--write-info-json', '--write-thumbnail',
     '-o', join(folder, '%(title).90B.%(ext)s'),
   ]
+  if (playerClient) args.push('--extractor-args', `youtube:player_client=${playerClient}`)
   if (proxy) args.push('--proxy', proxy)
   return ytdlp([...args, url], YTDLP.timeoutMs)
 }
 
-// Puts a user name in a socks proxy link, unless it has one.
+// Puts a user name in a socks proxy link (and resolves DNS through it), unless it has one.
 function withName(proxy, name) {
   try {
     const u = new URL(proxy)
     if (!u.protocol.startsWith('socks') || u.username) return proxy
+    if (u.protocol === 'socks5:') u.protocol = 'socks5h:'
     u.username = name
     u.password = 'x'
     return u.toString().replace(/\/$/, '')
@@ -108,11 +113,20 @@ async function run(url) {
   await mkdir(folder, { recursive: true })
   let r = await download(url, folder)
   if (!r.ok && (GEO.test(r.err) || BOT.test(r.err)) && YTDLP.geoProxy) {
-    // Blocked where this machine is: go out through another country. With Tor,
-    // a new name gives a new path, so the second try comes out elsewhere.
-    for (let i = 0; i < 2 && !r.ok && (GEO.test(r.err) || BOT.test(r.err)); i++) {
+    // Blocked where this machine is: go out through another country. On Tor,
+    // YouTube bot-checks default clients but accepts web_embedded; a new name
+    // gives a new path. Prefer format 18 (128k AAC) over 1080p HLS when only
+    // combined streams exist.
+    for (let i = 0; i < 4 && !r.ok && (GEO.test(r.err) || BOT.test(r.err)); i++) {
       log('blocked here, trying the other proxy:', reason(r.err))
-      r = await download(url, folder, withName(YTDLP.geoProxy, `sangi${Date.now()}${i}`))
+      r = await download(url, folder, withName(YTDLP.geoProxy, `sangi${Date.now()}${i}`), {
+        format: GEO_FORMAT,
+        playerClient: 'web_embedded',
+      })
+    }
+    if (!r.ok && EMBED_BLOCKED.test(r.err) && !GEO.test(r.err) && !BOT.test(r.err)) {
+      log('embedded player unavailable, trying default client on the other proxy:', reason(r.err))
+      r = await download(url, folder, withName(YTDLP.geoProxy, `sangi${Date.now()}d`))
     }
   } else if (!r.ok && !/ENOENT/.test(r.err) && !FINAL.test(r.err)) {
     // YouTube changes often and an old yt-dlp breaks. Update once and retry.
@@ -144,3 +158,43 @@ async function run(url) {
 }
 
 export const cleanup = (folder) => rm(folder, { recursive: true, force: true }).catch(() => {})
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+const AVOID_TERMS = ['live', 'cover', 'karaoke', 'sped up', 'slowed', 'reverb', '8d', 'nightcore', 'instrumental', 'remix', 'reaction', 'lyrics', 'lyric']
+
+// Picks the best official or Topic match for a song name, avoiding live, cover,
+// lyric and sped-up reuploads unless the request asks for them.
+export function pickSong(results, query) {
+  const q = norm(query)
+  const valid = (results || []).filter((r) => r && LINK.test(String(r.url || '')))
+  if (!valid.length) return null
+  const score = (r, index) => {
+    const title = norm(r.title)
+    const rawChannel = String(r.channel || '').trim()
+    const channel = norm(rawChannel.replace(/\s*-\s*topic$/i, ''))
+    const allWords = new Set(`${title} ${channel}`.split(' ').filter(Boolean))
+    const wantWords = [...new Set(q.split(' ').filter((w) => w.length >= 2))]
+    let s = -index * 0.05
+    for (const w of wantWords) if (allWords.has(w)) s += 3
+    if (/\s-\s*topic$/i.test(rawChannel)) s += 5
+    if (channel.length >= 3 && q.includes(channel)) s += 5
+    if (/\bofficial audio\b/.test(title)) s += 4
+    else if (/\bofficial\b/.test(title)) s += 2
+    for (const term of AVOID_TERMS) {
+      if (q.includes(term)) continue
+      if (new RegExp(`\\b${term}\\b`).test(title)) s -= 4
+    }
+    return s
+  }
+  return [...valid].map((r, i) => ({ r, s: score(r, i) })).sort((a, b) => b.s - a.s)[0].r
+}
+
+export async function findSong(query) {
+  const q = String(query || '').trim()
+  if (!q) throw new Error('give a song name or YouTube link')
+  const direct = audioRequest(q)
+  if (direct) return { url: direct }
+  const match = pickSong(await searchYoutube(q), q)
+  if (!match) throw new Error('no matching YouTube song found')
+  return match
+}

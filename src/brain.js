@@ -53,15 +53,33 @@ export async function fresh() {
   await save()
 }
 
+async function readAssistant(file) {
+  return (await readFile(join(DIRS.assistant, file), 'utf8').catch(() => '')).trim()
+}
+
+async function currentRules() {
+  const own = await readAssistant('PRIVATE.md')
+  const rules = [await readAssistant('AGENTS.md'), own].filter(Boolean).join('\n\n')
+  return { own, rules, hash: createHash('sha1').update(rules).digest('hex') }
+}
+
 async function open(thread, signal) {
+  const { hash } = thread.dispatcher ? await currentRules() : { hash: null }
   if (thread.sessionId) {
     try {
       const { session, last } = await helm.session(thread.sessionId)
-      if (session && !['exited', 'deleted'].includes(session.status)) {
+      const sameFolder = !session?.cwd || session.cwd === DIRS.assistant
+      const sameAgent = (!session?.profileId || session.profileId === HELM.account) &&
+        (!HELM.model || !session?.model || session.model === HELM.model)
+      const sameRules = !thread.dispatcher || !thread.rules || !hash || thread.rules === hash
+      if (session && !['exited', 'deleted'].includes(session.status) && sameFolder && sameAgent && sameRules) {
         if (session.effort !== HELM.effort) {
           await helm.rpc((await helm.methods()).SESSION_EFFORT, { id: session.id, effort: HELM.effort })
         }
         return { id: session.id, last }
+      }
+      if (session && (!sameFolder || !sameAgent || !sameRules)) {
+        await helm.archive(session.id).catch(err => log('could not hide old chat:', err.message))
       }
     } catch (err) {
       if (!/no session|session not found|unknown session/i.test(err.message)) throw err
@@ -82,18 +100,15 @@ async function open(thread, signal) {
 }
 
 async function withMemory(thread, text) {
-  const read = async file => (await readFile(join(DIRS.assistant, file), 'utf8').catch(() => '')).trim()
   // The dispatcher already has its standing instructions. Never echo
   // the entire file into the visible conversation after a rules update.
   if (thread.dispatcher && thread.primed) return text
-  const own = await read('PRIVATE.md')
-  const rules = [await read('AGENTS.md'), own].filter(Boolean).join('\n\n')
-  const hash = createHash('sha1').update(rules).digest('hex')
+  const { own, rules, hash } = await currentRules()
   if (!thread.primed) {
     thread.primed = true
     thread.rules = hash
     await save()
-    const notes = await read('MEMORY.md')
+    const notes = await readAssistant('MEMORY.md')
     if (!notes && thread.dispatcher) return text
     // Codex reads AGENTS.md by itself. The owner's private rules need a way in.
     const extra = own && !thread.dispatcher ? `\n\n[Your private rules (PRIVATE.md), for this whole chat]\n${own}` : ''

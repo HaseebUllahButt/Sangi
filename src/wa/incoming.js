@@ -15,6 +15,7 @@ const SKIP_TYPES = new Set([
   'messageContextInfo', 'pollUpdateMessage', 'keepInChatMessage', 'call',
   // An album header arrives before its pictures and holds nothing itself.
   'albumMessage', 'encReactionMessage', 'pinInChatMessage', 'placeholderMessage',
+  'secretEncryptedMessage',
 ])
 
 function unwrap(message) {
